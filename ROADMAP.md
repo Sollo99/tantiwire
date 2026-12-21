@@ -1,0 +1,107 @@
+## v0.1 | Foundation
+
+- [x] Initialize Rust project and module structure.
+- [x] Build modern egui interface with dark theme.
+- [x] Implement dynamic channel strips.
+- [x] Create audio backend abstraction.
+- [x] Implement demo mode with synthetic audio signals.
+- [x] Implement gain, mute, peak and RMS meters.
+- [x] Implement JSON preset persistence.
+- [x] Add initial DSP unit tests.
+
+**Done when:** The application runs without physical audio hardware, with functional controls and real signal processing.
+
+The desktop demo launched on Windows. Linux desktop validation is pending.
+
+## v0.2 | PipeWire Integration
+
+- [ ] Connect to PipeWire natively.
+- [ ] Enumerate devices, nodes and ports.
+- [ ] Handle device hotplug and reconnection.
+- [ ] Capture audio from multiple devices.
+- [ ] Create virtual multichannel audio sources.
+- [ ] Implement audio routing.
+- [ ] Restore saved device mappings.
+
+**Done when:** Multiple physical audio devices can be combined into a virtual multichannel audio source.
+
+## v0.3 | DSP Engine
+
+- [ ] Implement biquad filters.
+- [ ] Implement high-pass and low-pass filters.
+- [ ] Implement parametric EQ.
+- [ ] Implement noise gate.
+- [ ] Implement compressor.
+- [ ] Implement lookahead limiter.
+- [ ] Add independent effect chains per channel.
+- [ ] Support real-time parameter changes and effect bypass.
+- [ ] Add interactive frequency response graphs.
+- [ ] Add three-channel drum input preset.
+
+**Done when:** The original three-channel drum input and routing setup can be reproduced entirely through the GUI.
+
+## v0.4 | Advanced Mixer
+
+- [ ] Implement solo and polarity inversion.
+- [ ] Add buses and monitoring.
+- [ ] Implement visual audio routing.
+- [ ] Add real-time FFT spectrum analyzer.
+- [ ] Implement latency compensation.
+- [ ] Validate synchronization across independent USB devices.
+- [ ] Display sample rate, quantum, latency and XRUNs.
+- [ ] Optimize CPU and memory usage.
+
+**Done when:** Multiple devices and channels operate reliably during long-running capture and routing.
+
+## v0.5 | Plugin Support
+
+- [ ] Implement LADSPA plugin hosting.
+- [ ] Implement LV2 plugin hosting.
+- [ ] Add plugin discovery.
+- [ ] Generate plugin parameter controls.
+- [ ] Support effect reordering and plugin presets.
+
+**Done when:** External audio plugins can be used alongside native DSP effects.
+
+## v0.6 | Stability and Usability
+
+- [ ] Improve device recovery and error handling.
+- [ ] Add keyboard shortcuts.
+- [ ] Improve accessibility and GUI responsiveness.
+- [ ] Benchmark real-time performance.
+- [ ] Test on older hardware.
+- [ ] Test long-running capture and routing.
+- [ ] Add integration and regression tests.
+
+**Done when:** The application is reliable enough for regular mixing and routing.
+
+## v1.0 | Public Release
+
+- [ ] Finalize project license.
+- [ ] Complete user and developer documentation.
+- [ ] Configure CI/CD.
+- [ ] Publish Linux packages.
+- [ ] Complete dependency and security review.
+- [ ] Publish stable GitHub release.
+
+**Done when:** New users can install, configure and operate the application without developer assistance.
+
+## Future Ideas
+
+- MIDI controller support.
+- VST3 and CLAP plugin hosting.
+- Automation and parameter mapping.
+- Audio session profiles.
+- Remote mixer control.
+- Headless audio engine.
+- Custom themes.
+- Advanced metering and true-peak limiting.
+
+## Development Policy
+
+- Complete and validate each milestone before advancing.
+- Prioritize stability and real functionality over feature count.
+- Keep demo mode functional throughout development.
+- Update this roadmap as implementation progresses.
+- Mark tasks complete only after implementation and appropriate testing.
+- Hardware-dependent validation must remain pending until tested on real devices.
