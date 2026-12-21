@@ -4,6 +4,13 @@ pub const MAX_CHANNELS: usize = 32;
 pub const MAX_NAME_LENGTH: usize = 48;
 pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 18.0;
+pub const MAX_PORT_NAME_BYTES: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PortKey {
+    pub node: String,
+    pub port: String,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +39,8 @@ pub struct ChannelConfig {
     pub signal: Signal,
     pub gain_db: f32,
     pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<PortKey>,
 }
 
 impl ChannelConfig {
@@ -41,6 +50,7 @@ impl ChannelConfig {
             signal,
             gain_db: 0.0,
             muted: false,
+            input: None,
         }
     }
 }
