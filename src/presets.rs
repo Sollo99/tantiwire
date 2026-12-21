@@ -8,12 +8,16 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::mixer::{
-    ChannelConfig, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH, MAX_PORT_NAME_BYTES, MIN_GAIN_DB,
+use crate::{
+    dsp::rack::Effect,
+    mixer::{
+        ChannelConfig, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH, MAX_PORT_NAME_BYTES,
+        MIN_GAIN_DB, PortKey, Signal,
+    },
 };
 
-const SCHEMA_VERSION: u32 = 2;
-const MAX_PRESET_BYTES: u64 = 256 * 1024;
+const SCHEMA_VERSION: u32 = 3;
+const MAX_PRESET_BYTES: u64 = 512 * 1024;
 
 #[derive(Deserialize)]
 struct Preset {
@@ -31,13 +35,48 @@ pub fn default_path() -> Option<PathBuf> {
     ProjectDirs::from("", "", "LinuxStudioMixer").map(|dirs| dirs.config_dir().join("mixer.json"))
 }
 
+pub fn drum_inputs() -> Vec<ChannelConfig> {
+    const M_TRACK: &str =
+        "alsa_input.usb-BurrBrown_from_Texas_Instruments_USB_AUDIO_CODEC-00.analog-stereo";
+    const SNOWBALL: &str =
+        "alsa_input.usb-BLUE_MICROPHONE_Blue_Snowball_SUGA_2021_01_30_42142-00.mono-fallback";
+    let assignments = [
+        ("M-Track Left", Signal::Sine440, M_TRACK, "capture_FL"),
+        ("M-Track Right", Signal::Sine110, M_TRACK, "capture_FR"),
+        ("Kick", Signal::Kick, SNOWBALL, "capture_MONO"),
+    ];
+    let mut channels = Vec::with_capacity(assignments.len());
+    for (name, signal, node, port) in assignments {
+        let mut channel = ChannelConfig::new(name, signal);
+        channel.input = Some(PortKey {
+            node: node.into(),
+            port: port.into(),
+        });
+        channels.push(channel);
+    }
+    let rack = &mut channels[2].rack;
+    for effect in [
+        Effect::HighPass,
+        Effect::LowPass,
+        Effect::Gate,
+        Effect::Compressor,
+        Effect::Limiter,
+    ] {
+        rack.stage_mut(effect).enabled = true;
+    }
+    rack.stage_mut(Effect::HighPass).values[0] = 35.;
+    rack.stage_mut(Effect::LowPass).values[0] = 250.;
+    rack.stage_mut(Effect::Compressor).values[4] = 14.;
+    channels
+}
+
 pub fn load(path: &Path) -> io::Result<Vec<ChannelConfig>> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_PRESET_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PRESET_BYTES {
-        return Err(invalid("Preset exceeds 256 KiB"));
+        return Err(invalid("Preset exceeds 512 KiB"));
     }
     let preset: Preset = serde_json::from_slice(&bytes).map_err(invalid)?;
     if !(1..=SCHEMA_VERSION).contains(&preset.version) {
@@ -75,6 +114,9 @@ fn validate(channels: &[ChannelConfig]) -> io::Result<()> {
         )));
     }
     for channel in channels {
+        if !channel.rack.valid() {
+            return Err(invalid("Invalid effect settings or rack order"));
+        }
         if channel.name.chars().count() > MAX_NAME_LENGTH {
             return Err(invalid(format!(
                 "Channel names can contain up to {MAX_NAME_LENGTH} characters"
@@ -103,7 +145,6 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::{PortKey, Signal};
 
     #[test]
     fn saves_and_replaces_a_preset_without_losing_settings() {
@@ -120,6 +161,9 @@ mod tests {
             node: "alsa_input.usb-interface".into(),
             port: "capture_FR".into(),
         });
+        channels[1].rack.stage_mut(Effect::Bell).enabled = true;
+        channels[1].rack.stage_mut(Effect::Bell).values[1] = 6.;
+        channels[1].rack.order.swap(2, 3);
         channels.swap(0, 1);
         save(&path, &channels).unwrap();
         assert_eq!(load(&path).unwrap(), channels);
@@ -133,12 +177,38 @@ mod tests {
         let path = directory.path().join("mixer.json");
         for contents in [
             "{",
-            r#"{"version":3,"channels":[]}"#,
+            r#"{"version":4,"channels":[]}"#,
             r#"{"version":1,"channels":[{"name":"Tone","signal":"sine440","gain_db":19,"muted":false}]}"#,
         ] {
             fs::write(&path, contents).unwrap();
             assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn loads_v2_mappings_with_disabled_effects() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mixer.json");
+        fs::write(&path, r#"{"version":2,"channels":[{"name":"Tone","signal":"sine440","gain_db":0,"muted":false,"input":{"node":"usb","port":"capture_FL"}}]}"#).unwrap();
+        let channels = load(&path).unwrap();
+        assert_eq!(channels[0].input.as_ref().unwrap().port, "capture_FL");
+        assert_eq!(channels[0].rack.enabled_count(), 0);
+    }
+
+    #[test]
+    fn drum_preset_only_processes_the_kick_and_rejects_invalid_orders() {
+        let mut channels = drum_inputs();
+        assert!(validate(&channels).is_ok());
+        assert_eq!(
+            channels
+                .iter()
+                .map(|c| c.rack.enabled_count())
+                .collect::<Vec<_>>(),
+            [0, 0, 5]
+        );
+        assert_eq!(channels[2].signal, Signal::Kick);
+        channels[2].rack.order[0] = Effect::Limiter;
+        assert!(validate(&channels).is_err());
     }
 
     #[test]
