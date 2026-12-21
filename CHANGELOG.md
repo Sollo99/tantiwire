@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Added independent effect racks with high-pass and low-pass filters, parametric EQ, noise gate, compressor, and sample-peak lookahead limiter.
+- Added live effect controls, bypass, reordering, and an interactive frequency response graph.
+- Added the three-channel Drum Inputs preset and a synthetic kick source for Demo mode.
+- Added effect settings to preset schema 3 with support for reading presets from versions 1 and 2.
+
 ## 0.2.0
 
 - Added native PipeWire discovery for audio devices, source nodes, and capture ports on Linux.

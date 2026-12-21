@@ -30,18 +30,21 @@ Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a 
 
 ## v0.3 | DSP Engine
 
-- [ ] Implement biquad filters.
-- [ ] Implement high-pass and low-pass filters.
-- [ ] Implement parametric EQ.
-- [ ] Implement noise gate.
-- [ ] Implement compressor.
-- [ ] Implement lookahead limiter.
-- [ ] Add independent effect chains per channel.
-- [ ] Support real-time parameter changes and effect bypass.
-- [ ] Add interactive frequency response graphs.
-- [ ] Add three-channel drum input preset.
+- [x] Implement biquad filters.
+- [x] Implement high-pass and low-pass filters.
+- [x] Implement parametric EQ.
+- [x] Implement noise gate.
+- [x] Implement compressor.
+- [x] Implement lookahead limiter.
+- [x] Add independent effect chains per channel.
+- [x] Support real-time parameter changes and effect bypass.
+- [x] Add interactive frequency response graphs.
+- [x] Add three-channel drum input preset.
+- [ ] Validate the drum preset with the reference USB devices.
 
 **Done when:** The original three-channel drum input and routing setup can be reproduced entirely through the GUI.
+
+Validated filter response, gate and compressor dynamics, limiter delay and ceiling, and preset compatibility with deterministic signals. A separate PipeWire consumer received both a limited channel and a dry channel. The native engine meters also confirmed live limiter updates and bypass.
 
 ## v0.4 | Advanced Mixer
 
