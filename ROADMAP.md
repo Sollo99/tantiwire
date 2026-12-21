@@ -11,19 +11,22 @@
 
 **Done when:** The application runs without physical audio hardware, with functional controls and real signal processing.
 
-The desktop demo launched on Windows. Linux desktop validation is pending.
+The desktop demo launched on Windows and was also exercised on Linux during v0.2 validation.
 
 ## v0.2 | PipeWire Integration
 
-- [ ] Connect to PipeWire natively.
-- [ ] Enumerate devices, nodes and ports.
-- [ ] Handle device hotplug and reconnection.
-- [ ] Capture audio from multiple devices.
-- [ ] Create virtual multichannel audio sources.
-- [ ] Implement audio routing.
-- [ ] Restore saved device mappings.
+- [x] Connect to PipeWire natively.
+- [x] Enumerate devices, nodes and ports.
+- [x] Handle device hotplug and reconnection.
+- [x] Capture audio from multiple source nodes.
+- [x] Create a virtual multichannel audio source.
+- [x] Implement audio routing.
+- [x] Restore saved device mappings.
+- [ ] Validate capture with multiple physical USB devices.
 
 **Done when:** Multiple physical audio devices can be combined into a virtual multichannel audio source.
+
+Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a separate consumer on the three-channel virtual output. The test also covered input removal and return, restarting the server, and cleanup of the mixer source. The desktop application switched from Demo to PipeWire and back in the Linux test environment.
 
 ## v0.3 | DSP Engine
 

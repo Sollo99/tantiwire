@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Added native PipeWire discovery for audio devices, source nodes, and capture ports on Linux.
+- Added per-channel capture routing and a virtual multichannel source with post-gain, post-mute audio.
+- Added automatic reconnection after server or input loss and saved routing by node and port name.
+- Kept Demo mode as the startup mode and added compatibility with version 1 presets.
+
 ## 0.1.0
 
 - Added the native mixer interface with editable, reorderable channel strips.
