@@ -8,10 +8,12 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::mixer::{ChannelConfig, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH, MIN_GAIN_DB};
+use crate::mixer::{
+    ChannelConfig, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH, MAX_PORT_NAME_BYTES, MIN_GAIN_DB,
+};
 
-const SCHEMA_VERSION: u32 = 1;
-const MAX_PRESET_BYTES: u64 = 64 * 1024;
+const SCHEMA_VERSION: u32 = 2;
+const MAX_PRESET_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
 struct Preset {
@@ -35,10 +37,10 @@ pub fn load(path: &Path) -> io::Result<Vec<ChannelConfig>> {
         .take(MAX_PRESET_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PRESET_BYTES {
-        return Err(invalid("Preset exceeds 64 KiB"));
+        return Err(invalid("Preset exceeds 256 KiB"));
     }
     let preset: Preset = serde_json::from_slice(&bytes).map_err(invalid)?;
-    if preset.version != SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&preset.version) {
         return Err(invalid(format!(
             "Unsupported preset version {}",
             preset.version
@@ -83,6 +85,13 @@ fn validate(channels: &[ChannelConfig]) -> io::Result<()> {
                 "Gain must be between {MIN_GAIN_DB} and {MAX_GAIN_DB} dB"
             )));
         }
+        if let Some(input) = &channel.input
+            && [&input.node, &input.port].iter().any(|name| {
+                name.is_empty() || name.len() > MAX_PORT_NAME_BYTES || name.contains('\0')
+            })
+        {
+            return Err(invalid("Invalid PipeWire node or port name"));
+        }
     }
     Ok(())
 }
@@ -94,7 +103,7 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::Signal;
+    use crate::mixer::{PortKey, Signal};
 
     #[test]
     fn saves_and_replaces_a_preset_without_losing_settings() {
@@ -107,6 +116,10 @@ mod tests {
         save(&path, &channels).unwrap();
         channels[1].gain_db = -12.5;
         channels[1].muted = true;
+        channels[1].input = Some(PortKey {
+            node: "alsa_input.usb-interface".into(),
+            port: "capture_FR".into(),
+        });
         channels.swap(0, 1);
         save(&path, &channels).unwrap();
         assert_eq!(load(&path).unwrap(), channels);
@@ -120,11 +133,26 @@ mod tests {
         let path = directory.path().join("mixer.json");
         for contents in [
             "{",
-            r#"{"version":2,"channels":[]}"#,
+            r#"{"version":3,"channels":[]}"#,
             r#"{"version":1,"channels":[{"name":"Tone","signal":"sine440","gain_db":19,"muted":false}]}"#,
         ] {
             fs::write(&path, contents).unwrap();
             assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn loads_v1_channels_without_assigning_physical_inputs() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mixer.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"channels":[{"name":"Tone","signal":"sine440","gain_db":0,"muted":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(&path).unwrap(),
+            [ChannelConfig::new("Tone", Signal::Sine440)]
+        );
     }
 }
