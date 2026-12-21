@@ -44,7 +44,11 @@ impl ChannelAudio {
         }
     }
 
-    fn publish_levels(&self, levels: Levels) {
+    pub fn target_gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Relaxed))
+    }
+
+    pub fn publish_levels(&self, levels: Levels) {
         // Publish both measurements from the same block in a single atomic store.
         let bits = u64::from(levels.peak.to_bits()) << 32 | u64::from(levels.rms.to_bits());
         self.levels.store(bits, Relaxed);
@@ -59,7 +63,7 @@ struct Track<I> {
 
 impl<I: AudioInput> Track<I> {
     fn process(&mut self, samples: &mut [f32]) {
-        let gain = f32::from_bits(self.controls.gain.load(Relaxed));
+        let gain = self.controls.target_gain();
         self.input.read_block(samples);
         self.controls
             .publish_levels(self.gain.process(samples, gain));

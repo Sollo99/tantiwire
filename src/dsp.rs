@@ -4,6 +4,27 @@ pub struct Levels {
     pub rms: f32,
 }
 
+#[derive(Default)]
+pub struct Meter {
+    peak: f32,
+    sum_squared: f64,
+}
+
+impl Meter {
+    pub fn push(&mut self, sample: f32) {
+        self.peak = self.peak.max(sample.abs());
+        let sample = f64::from(sample);
+        self.sum_squared += sample * sample;
+    }
+
+    pub fn levels(self, frames: usize) -> Levels {
+        Levels {
+            peak: self.peak,
+            rms: (self.sum_squared / frames.max(1) as f64).sqrt() as f32,
+        }
+    }
+}
+
 pub fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
@@ -32,36 +53,53 @@ impl Gain {
     }
 
     pub fn process(&mut self, samples: &mut [f32], target: f32) -> Levels {
+        self.set_target(target);
+        let mut meter = Meter::default();
+        for sample in samples.iter_mut() {
+            *sample = self.apply(*sample);
+            meter.push(*sample);
+        }
+        meter.levels(samples.len())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let ramp_samples = (sample_rate as usize / 200).max(1);
+        if ramp_samples != self.ramp_samples {
+            self.ramp_samples = ramp_samples;
+            if self.remaining != 0 {
+                self.begin_ramp();
+            }
+        }
+    }
+
+    pub fn set_target(&mut self, target: f32) {
         if self.target != target {
             self.target = target;
-            self.remaining = self.ramp_samples;
-            self.step = (target - self.current) / self.remaining as f32;
+            self.begin_ramp();
         }
+    }
 
-        let mut peak = 0.0_f32;
-        let mut sum_squared = 0.0_f32;
-        for sample in samples.iter_mut() {
-            if self.remaining > 0 {
-                self.remaining -= 1;
-                self.current = if self.remaining == 0 {
-                    self.target
-                } else {
-                    self.current + self.step
-                };
-            }
-            *sample = if sample.is_normal() {
-                *sample * self.current
+    fn begin_ramp(&mut self) {
+        self.remaining = self.ramp_samples;
+        self.step = (self.target - self.current) / self.remaining as f32;
+    }
+
+    pub fn apply(&mut self, sample: f32) -> f32 {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            self.current = if self.remaining == 0 {
+                self.target
             } else {
-                0.0
+                self.current + self.step
             };
-            peak = peak.max(sample.abs());
-            sum_squared += *sample * *sample;
         }
-
-        Levels {
-            peak,
-            rms: (sum_squared / samples.len().max(1) as f32).sqrt(),
-        }
+        let output = if sample.is_normal() {
+            sample * self.current
+        } else {
+            0.0
+        };
+        if output.is_normal() { output } else { 0.0 }
     }
 }
 
