@@ -1,3 +1,5 @@
+pub mod rack;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Levels {
     pub peak: f32,
@@ -43,16 +45,21 @@ pub struct Gain {
 
 impl Gain {
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_initial(sample_rate, 0.0)
+    }
+
+    pub fn with_initial(sample_rate: u32, initial: f32) -> Self {
         Self {
-            current: 0.0,
-            target: 0.0,
+            current: initial,
+            target: initial,
             step: 0.0,
             remaining: 0,
             ramp_samples: (sample_rate as usize / 200).max(1),
         }
     }
 
-    pub fn process(&mut self, samples: &mut [f32], target: f32) -> Levels {
+    #[cfg(test)]
+    fn process(&mut self, samples: &mut [f32], target: f32) -> Levels {
         self.set_target(target);
         let mut meter = Meter::default();
         for sample in samples.iter_mut() {
@@ -62,7 +69,6 @@ impl Gain {
         meter.levels(samples.len())
     }
 
-    #[cfg(target_os = "linux")]
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
         let ramp_samples = (sample_rate as usize / 200).max(1);
         if ramp_samples != self.ramp_samples {

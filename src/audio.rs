@@ -10,7 +10,10 @@ use std::{
 
 use crate::{
     backend::{AudioInput, demo::DemoInput},
-    dsp::{Gain, Levels, db_to_gain},
+    dsp::{
+        Gain, Levels, Meter, db_to_gain,
+        rack::{Processor, RackControls, RackSettings},
+    },
     mixer::{ChannelConfig, MAX_CHANNELS, Signal},
 };
 
@@ -21,19 +24,22 @@ const BLOCK_SIZE: usize = SAMPLE_RATE as usize / 100;
 #[derive(Default)]
 pub struct ChannelAudio {
     gain: AtomicU32,
+    muted: AtomicBool,
     signal: AtomicUsize,
     levels: AtomicU64,
+    rack: RackControls,
 }
 
 impl ChannelAudio {
     pub fn set_controls(&self, config: &ChannelConfig) {
-        let target = if config.muted {
-            0.0
-        } else {
-            db_to_gain(config.gain_db)
-        };
-        self.gain.store(target.to_bits(), Relaxed);
+        self.gain
+            .store(db_to_gain(config.gain_db).to_bits(), Relaxed);
+        self.muted.store(config.muted, Relaxed);
         self.signal.store(config.signal as usize, Relaxed);
+    }
+
+    pub fn set_rack(&self, rack: &RackSettings) {
+        self.rack.publish(rack);
     }
 
     pub fn levels(&self) -> Levels {
@@ -44,10 +50,6 @@ impl ChannelAudio {
         }
     }
 
-    pub fn target_gain(&self) -> f32 {
-        f32::from_bits(self.gain.load(Relaxed))
-    }
-
     pub fn publish_levels(&self, levels: Levels) {
         // Publish both measurements from the same block in a single atomic store.
         let bits = u64::from(levels.peak.to_bits()) << 32 | u64::from(levels.rms.to_bits());
@@ -55,18 +57,70 @@ impl ChannelAudio {
     }
 }
 
+pub struct ChannelProcessor {
+    rack: Processor,
+    settings: RackSettings,
+    revision: u64,
+    rate: u32,
+    gain: Gain,
+    mute: Gain,
+}
+
+impl ChannelProcessor {
+    pub fn new() -> Self {
+        Self {
+            rack: Processor::new(SAMPLE_RATE),
+            settings: RackSettings::default(),
+            revision: 0,
+            rate: 0,
+            gain: Gain::new(SAMPLE_RATE),
+            mute: Gain::with_initial(SAMPLE_RATE, 1.),
+        }
+    }
+
+    pub fn prepare(&mut self, controls: &ChannelAudio, rate: u32) {
+        let mute = f32::from(u8::from(!controls.muted.load(Relaxed)));
+        if self.rate == 0 {
+            self.mute = Gain::with_initial(rate, mute);
+        }
+        self.gain
+            .set_target(f32::from_bits(controls.gain.load(Relaxed)));
+        self.mute.set_target(mute);
+        let changed = controls.rack.read(&mut self.revision);
+        if let Some(settings) = changed {
+            self.settings = settings;
+        }
+        if rate != self.rate || changed.is_some() {
+            self.rate = rate;
+            self.gain.set_sample_rate(rate);
+            self.mute.set_sample_rate(rate);
+            self.rack.update(&self.settings, rate);
+        }
+    }
+
+    pub fn apply(&mut self, sample: f32) -> f32 {
+        let filtered = self.rack.apply(sample);
+        let amplified = self.gain.apply(filtered);
+        self.mute.apply(self.rack.limit(amplified))
+    }
+}
+
 struct Track<I> {
     controls: Arc<ChannelAudio>,
     input: I,
-    gain: Gain,
+    processor: ChannelProcessor,
 }
 
 impl<I: AudioInput> Track<I> {
     fn process(&mut self, samples: &mut [f32]) {
-        let gain = self.controls.target_gain();
         self.input.read_block(samples);
-        self.controls
-            .publish_levels(self.gain.process(samples, gain));
+        self.processor.prepare(&self.controls, SAMPLE_RATE);
+        let mut meter = Meter::default();
+        for sample in samples.iter_mut() {
+            *sample = self.processor.apply(*sample);
+            meter.push(*sample);
+        }
+        self.controls.publish_levels(meter.levels(samples.len()));
     }
 }
 
@@ -136,7 +190,7 @@ fn run_demo(shared: &Shared) {
                     tracks.push(Track {
                         controls,
                         input: DemoInput::new(SAMPLE_RATE, seed),
-                        gain: Gain::new(SAMPLE_RATE),
+                        processor: ChannelProcessor::new(),
                     });
                     seed = seed.wrapping_add(0x9E37_79B9);
                 }
@@ -174,7 +228,7 @@ mod tests {
         let mut track = Track {
             controls: controls.clone(),
             input: DemoInput::new(SAMPLE_RATE, 1),
-            gain: Gain::new(SAMPLE_RATE),
+            processor: ChannelProcessor::new(),
         };
         let mut block = [0.0; BLOCK_SIZE];
         track.process(&mut block);
@@ -201,5 +255,50 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!((channel.levels().peak - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn rack_updates_only_its_channel_and_limits_after_the_fader() {
+        use crate::dsp::rack::Effect;
+
+        let plain = ChannelAudio::default();
+        let limited = ChannelAudio::default();
+        let mut config = ChannelConfig::new("Tone", Signal::Sine440);
+        config.gain_db = 18.;
+        plain.set_controls(&config);
+        limited.set_controls(&config);
+        let stage = config.rack.stage_mut(Effect::Limiter);
+        stage.enabled = true;
+        stage.values[0] = -6.0206;
+        limited.set_rack(&config.rack);
+        let mut wet = ChannelProcessor::new();
+        let mut dry = ChannelProcessor::new();
+        wet.prepare(&limited, SAMPLE_RATE);
+        dry.prepare(&plain, SAMPLE_RATE);
+        for _ in 0..960 {
+            wet.apply(0.25);
+            dry.apply(0.25);
+        }
+        assert!(dry.apply(0.25) > 1.9);
+        assert!((wet.apply(0.25) - 0.5).abs() < 0.001);
+
+        config.rack.bypass = true;
+        limited.set_rack(&config.rack);
+        wet.prepare(&limited, SAMPLE_RATE);
+        for _ in 0..240 {
+            wet.apply(0.25);
+        }
+        assert_eq!(wet.apply(0.25), dry.apply(0.25));
+    }
+
+    #[test]
+    fn saved_mute_is_silent_from_the_first_sample() {
+        let controls = ChannelAudio::default();
+        let mut config = ChannelConfig::new("Muted", Signal::Sine440);
+        config.muted = true;
+        controls.set_controls(&config);
+        let mut processor = ChannelProcessor::new();
+        processor.prepare(&controls, SAMPLE_RATE);
+        assert!((0..480).all(|_| processor.apply(0.25) == 0.));
     }
 }

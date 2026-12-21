@@ -9,6 +9,12 @@ pub struct DemoInput {
     sample_rate: f32,
     phase: f32,
     noise: u32,
+    kick_frame: u32,
+    kick_phase: f32,
+    kick_body: f32,
+    kick_pitch: f32,
+    kick_body_decay: f32,
+    kick_pitch_decay: f32,
 }
 
 impl DemoInput {
@@ -18,6 +24,12 @@ impl DemoInput {
             sample_rate: sample_rate as f32,
             phase: 0.0,
             noise: seed.max(1),
+            kick_frame: 0,
+            kick_phase: 0.,
+            kick_body: 1.,
+            kick_pitch: 1.,
+            kick_body_decay: (-1. / (0.09 * sample_rate as f32)).exp(),
+            kick_pitch_decay: (-1. / (0.028 * sample_rate as f32)).exp(),
         }
     }
 
@@ -45,6 +57,24 @@ impl AudioInput for DemoInput {
                     self.noise ^= self.noise << 5;
                     let unit = (self.noise >> 8) as f32 / 16_777_216.0;
                     *sample = (2.0 * unit - 1.0) * 0.16;
+                }
+            }
+            Signal::Kick => {
+                for sample in samples {
+                    *sample = 0.22 * self.kick_phase.sin() * self.kick_body;
+                    self.kick_phase += TAU * (55. + 95. * self.kick_pitch) / self.sample_rate;
+                    if self.kick_phase >= TAU {
+                        self.kick_phase -= TAU;
+                    }
+                    self.kick_body *= self.kick_body_decay;
+                    self.kick_pitch *= self.kick_pitch_decay;
+                    self.kick_frame += 1;
+                    if self.kick_frame == self.sample_rate as u32 / 2 {
+                        self.kick_frame = 0;
+                        self.kick_phase = 0.;
+                        self.kick_body = 1.;
+                        self.kick_pitch = 1.;
+                    }
                 }
             }
         }

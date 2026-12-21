@@ -14,8 +14,8 @@ use std::{
 use pipewire::{self as pw, spa::sys as spa, sys};
 
 use crate::{
-    audio::{ChannelAudio, SAMPLE_RATE},
-    dsp::{Gain, Meter},
+    audio::{ChannelAudio, ChannelProcessor, SAMPLE_RATE},
+    dsp::Meter,
 };
 
 pub const SOURCE_DESCRIPTION: &str = "Linux Studio Mixer";
@@ -99,7 +99,7 @@ impl<'core> Filter<'core> {
                 output,
                 controls: Arc::clone(controls),
                 active,
-                gain: Gain::new(SAMPLE_RATE),
+                processor: ChannelProcessor::new(),
             });
         }
         // Set up all callback data before connecting. The graph thread owns it until destruction.
@@ -209,7 +209,7 @@ struct Track {
     output: NonNull<c_void>,
     controls: Arc<ChannelAudio>,
     active: Arc<AtomicBool>,
-    gain: Gain,
+    processor: ChannelProcessor,
 }
 
 static EVENTS: sys::pw_filter_events = sys::pw_filter_events {
@@ -243,20 +243,23 @@ unsafe extern "C" fn process(data: *mut c_void, position: *mut spa::spa_io_posit
         state.rate.store(rate, Relaxed);
     }
     for track in &mut state.tracks {
-        track.gain.set_sample_rate(rate.unwrap_or(SAMPLE_RATE));
-        track.gain.set_target(track.controls.target_gain());
+        track
+            .processor
+            .prepare(&track.controls, rate.unwrap_or(SAMPLE_RATE));
         // SAFETY: These DSP ports belong to this filter and are valid through the callback.
         let mut input = unsafe { Buffer::dequeue(track.input) };
         let mut output = unsafe { Buffer::dequeue(track.output) };
+        let active = track.active.load(Relaxed);
         let input = input
             .as_mut()
             .and_then(|buffer| buffer.input(frames))
-            .filter(|_| track.active.load(Relaxed));
+            .filter(|_| active);
         let output = output.as_mut().and_then(|buffer| buffer.output(frames));
         let mut meter = Meter::default();
         for frame in 0..frames {
             let sample = input.as_ref().map_or(0.0, |buffer| buffer.read(frame));
-            let sample = track.gain.apply(sample);
+            let processed = track.processor.apply(sample);
+            let sample = if active { processed } else { 0. };
             if let Some(buffer) = &output {
                 buffer.write(frame, sample);
             }
