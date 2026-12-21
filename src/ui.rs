@@ -1,0 +1,261 @@
+use eframe::egui::{
+    self, Align, Button, Color32, ComboBox, Frame, InnerResponse, Layout, Rect, RichText, Sense,
+    Slider, Stroke, TextEdit, Ui, Visuals, pos2, vec2,
+};
+
+use crate::{
+    audio::ChannelAudio,
+    dsp::{Levels, gain_to_db},
+    mixer::{ChannelConfig, MAX_GAIN_DB, MAX_NAME_LENGTH, MIN_GAIN_DB, Signal},
+};
+
+pub const BACKGROUND: Color32 = Color32::from_rgb(16, 20, 24);
+pub const SURFACE: Color32 = Color32::from_rgb(23, 29, 34);
+pub const ACCENT: Color32 = Color32::from_rgb(94, 228, 206);
+pub const MUTED_TEXT: Color32 = Color32::from_rgb(157, 176, 184);
+pub const WARNING: Color32 = Color32::from_rgb(255, 117, 111);
+const BORDER: Color32 = Color32::from_rgb(46, 60, 66);
+const STRIP_WIDTH: f32 = 170.0;
+const METER_FLOOR: f32 = -60.0;
+
+pub fn visuals() -> Visuals {
+    let mut visuals = Visuals::dark();
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = SURFACE;
+    visuals.extreme_bg_color = BACKGROUND;
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 54);
+    visuals.widgets.inactive.bg_fill = visuals.widgets.inactive.weak_bg_fill;
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 68, 73);
+    visuals.widgets.hovered.bg_fill = visuals.widgets.hovered.weak_bg_fill;
+    visuals.selection.bg_fill = Color32::from_rgb(21, 79, 73);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals
+}
+
+pub enum ChannelAction {
+    Remove,
+    MoveLeft,
+    MoveRight,
+}
+
+pub fn channel_strip(
+    ui: &mut Ui,
+    config: &mut ChannelConfig,
+    audio: &ChannelAudio,
+    index: usize,
+    count: usize,
+) -> InnerResponse<Option<ChannelAction>> {
+    Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .inner_margin(12)
+        .corner_radius(10)
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(STRIP_WIDTH);
+                let mut action = None;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("CH {:02}", index + 1))
+                            .monospace()
+                            .color(ACCENT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(index + 1 < count, Button::new(">"))
+                            .on_hover_text("Move channel right")
+                            .clicked()
+                        {
+                            action = Some(ChannelAction::MoveRight);
+                        }
+                        if ui
+                            .add_enabled(index > 0, Button::new("<"))
+                            .on_hover_text("Move channel left")
+                            .clicked()
+                        {
+                            action = Some(ChannelAction::MoveLeft);
+                        }
+                    });
+                });
+                ui.add_space(5.0);
+                ui.add(
+                    TextEdit::singleline(&mut config.name)
+                        .desired_width(STRIP_WIDTH)
+                        .char_limit(MAX_NAME_LENGTH)
+                        .hint_text("Channel name"),
+                )
+                .on_hover_text("Channel name");
+                ui.add_space(6.0);
+                ui.label(RichText::new("INPUT").small().color(MUTED_TEXT));
+                let previous_signal = config.signal;
+                ComboBox::from_id_salt("input")
+                    .width(STRIP_WIDTH)
+                    .selected_text(config.signal.label())
+                    .show_ui(ui, |ui| {
+                        for signal in Signal::ALL {
+                            ui.selectable_value(&mut config.signal, signal, signal.label());
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.separator();
+                let levels = audio.levels();
+                let mut gain_changed = false;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(104.0);
+                        ui.label(RichText::new("LEVEL / dBFS").small().color(MUTED_TEXT));
+                        meter(ui, levels);
+                    });
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(58.0);
+                        ui.label(RichText::new("GAIN").small().color(MUTED_TEXT));
+                        ui.spacing_mut().slider_width = 156.0;
+                        let thickness = ui
+                            .text_style_height(&egui::TextStyle::Body)
+                            .max(ui.spacing().interact_size.y);
+                        gain_changed = ui
+                            .add_sized(
+                                [thickness, 156.0],
+                                Slider::new(&mut config.gain_db, MIN_GAIN_DB..=MAX_GAIN_DB)
+                                    .vertical()
+                                    .fixed_decimals(1)
+                                    .show_value(false),
+                            )
+                            .on_hover_text("Channel gain")
+                            .changed();
+                        ui.label(
+                            RichText::new(format!("{:+.1} dB", config.gain_db))
+                                .monospace()
+                                .small(),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                let mute = ui
+                    .add_sized(
+                        [STRIP_WIDTH, 26.0],
+                        Button::selectable(
+                            config.muted,
+                            if config.muted { "Muted" } else { "Mute" },
+                        )
+                        .frame_when_inactive(true),
+                    )
+                    .clicked();
+                if mute {
+                    config.muted = !config.muted;
+                }
+                if gain_changed || mute || previous_signal != config.signal {
+                    audio.set_controls(config);
+                }
+                ui.add_space(4.0);
+                if ui
+                    .add_sized(
+                        [STRIP_WIDTH, 20.0],
+                        Button::new(RichText::new("Remove").small().color(MUTED_TEXT)).frame(false),
+                    )
+                    .clicked()
+                {
+                    action = Some(ChannelAction::Remove);
+                }
+                action
+            })
+            .inner
+        })
+}
+
+fn meter(ui: &mut Ui, levels: Levels) {
+    let peak = gain_to_db(levels.peak);
+    let rms = gain_to_db(levels.rms);
+    let (rect, _) = ui.allocate_exact_size(vec2(92.0, 156.0), Sense::hover());
+    let painter = ui.painter();
+    let y = |db: f32| egui::remap_clamp(db, METER_FLOOR..=0.0, rect.bottom()..=rect.top());
+    for tick in [0.0, -12.0, -24.0, -36.0, -48.0, -60.0] {
+        painter.text(
+            pos2(rect.left(), y(tick)),
+            egui::Align2::LEFT_CENTER,
+            format!("{tick:.0}"),
+            egui::FontId::monospace(9.0),
+            MUTED_TEXT,
+        );
+        painter.hline(
+            rect.left() + 22.0..=rect.left() + 37.0,
+            y(tick),
+            Stroke::new(1.0_f32, BORDER),
+        );
+    }
+
+    for (x, value) in [(rect.left() + 40.0, peak), (rect.left() + 62.0, rms)] {
+        let width = 14.0;
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x, rect.top()), pos2(x + width, rect.bottom())),
+            2,
+            BACKGROUND,
+        );
+        for (low, high, color) in [
+            (METER_FLOOR, -12.0, Color32::from_rgb(60, 196, 147)),
+            (-12.0, -3.0, Color32::from_rgb(245, 191, 97)),
+            (-3.0, 0.0, WARNING),
+        ] {
+            let top = value.min(high);
+            if top > low {
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(x, y(top)), pos2(x + width, y(low))),
+                    0,
+                    color,
+                );
+            }
+        }
+    }
+    ui.add_space(2.0);
+    ui.label(level_label(
+        "PK ",
+        peak,
+        if peak >= 0.0 { WARNING } else { ACCENT },
+    ));
+    ui.label(level_label("RMS", rms, MUTED_TEXT));
+}
+
+fn level_label(label: &str, db: f32, color: Color32) -> RichText {
+    let value = if db.is_finite() {
+        format!("{db:.1}")
+    } else {
+        "-inf".into()
+    };
+    RichText::new(format!("{label} {value}"))
+        .monospace()
+        .small()
+        .color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiple_channel_strips_fit_in_a_single_row() {
+        let context = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(880.0, 580.0))),
+            ..Default::default()
+        };
+        let _ = context.run_ui(input, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for index in 0..3 {
+                        let rect = ui
+                            .push_id(index, |ui| {
+                                let mut config =
+                                    ChannelConfig::new("Reference tone", Signal::Sine440);
+                                channel_strip(ui, &mut config, &ChannelAudio::default(), index, 3)
+                                    .response
+                                    .rect
+                            })
+                            .inner;
+                        assert!(rect.width() <= STRIP_WIDTH + 36.0, "{rect:?}");
+                        assert!(rect.right() < 880.0, "{rect:?}");
+                    }
+                });
+            });
+        });
+    }
+}

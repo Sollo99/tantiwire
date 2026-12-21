@@ -1,0 +1,30 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod backend;
+mod dsp;
+mod mixer;
+mod presets;
+mod ui;
+
+use eframe::egui::{self, ViewportBuilder};
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([880.0, 610.0])
+            .with_min_inner_size([550.0, 450.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Linux Studio Mixer",
+        options,
+        Box::new(|context| {
+            context.egui_ctx.set_theme(egui::ThemePreference::Dark);
+            context.egui_ctx.set_visuals(ui::visuals());
+            Ok(Box::new(app::MixerApp::new()?))
+        }),
+    )
+}
