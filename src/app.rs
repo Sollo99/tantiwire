@@ -6,6 +6,7 @@ use eframe::egui::{
 
 use crate::{
     audio::{ChannelAudio, Engine, SAMPLE_RATE},
+    dsp::rack::Effect,
     mixer::{ChannelConfig, MAX_CHANNELS, Signal},
     presets,
     ui::{self, ChannelAction, InputOptions},
@@ -37,6 +38,8 @@ pub struct MixerApp {
     channels: Vec<Channel>,
     next_id: u64,
     reveal_channel: Option<u64>,
+    effects_channel: Option<u64>,
+    selected_effect: Effect,
     preset_path: Option<PathBuf>,
     notice: Option<(String, bool)>,
 }
@@ -48,6 +51,8 @@ impl MixerApp {
             channels: Vec::new(),
             next_id: 1,
             reveal_channel: None,
+            effects_channel: None,
+            selected_effect: Effect::HighPass,
             preset_path: presets::default_path(),
             notice: None,
         };
@@ -76,6 +81,7 @@ impl MixerApp {
         self.next_id += 1;
         let audio = Arc::new(ChannelAudio::default());
         audio.set_controls(&config);
+        audio.set_rack(&config.rack);
         self.channels.push(Channel { id, config, audio });
         id
     }
@@ -128,6 +134,7 @@ impl MixerApp {
     }
 
     fn replace_channels(&mut self, configs: Vec<ChannelConfig>) {
+        self.effects_channel = None;
         self.channels.clear();
         for config in configs {
             self.push_channel(config);
@@ -185,6 +192,18 @@ impl MixerApp {
                 self.reveal_channel = Some(id);
                 self.publish_channels();
             }
+            ui.menu_button("Factory presets", |ui| {
+                if ui
+                    .button("Drum Inputs (3 channels)")
+                    .on_hover_text("Replace the current mixer channels")
+                    .clicked()
+                {
+                    self.replace_channels(presets::drum_inputs());
+                    self.reveal_channel = self.channels.first().map(|channel| channel.id);
+                    self.notice = Some(("Drum Inputs preset loaded".into(), false));
+                    ui.close();
+                }
+            });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = self.preset_path.as_ref().map_or_else(
@@ -280,7 +299,10 @@ impl MixerApp {
             });
         match action {
             Some((index, ChannelAction::Remove)) => {
-                self.channels.remove(index);
+                let removed = self.channels.remove(index);
+                if self.effects_channel == Some(removed.id) {
+                    self.effects_channel = None;
+                }
                 self.publish_channels();
             }
             Some((index, ChannelAction::MoveLeft)) => {
@@ -295,7 +317,51 @@ impl MixerApp {
             }
             #[cfg(target_os = "linux")]
             Some((_, ChannelAction::RouteChanged)) => self.publish_channels(),
+            Some((index, ChannelAction::Effects)) => {
+                self.effects_channel = Some(self.channels[index].id);
+            }
             None => {}
+        }
+    }
+
+    fn effects(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.effects_channel else {
+            return;
+        };
+        let Some(channel) = self.channels.iter_mut().find(|channel| channel.id == id) else {
+            return;
+        };
+        let rate = match &self.backend {
+            Backend::Demo(_) => Some(SAMPLE_RATE),
+            #[cfg(target_os = "linux")]
+            Backend::PipeWire(engine) => engine.snapshot().rate,
+        };
+        let mut open = true;
+        let old = channel.config.rack;
+        let name = if channel.config.name.trim().is_empty() {
+            "Untitled channel"
+        } else {
+            &channel.config.name
+        };
+        egui::Window::new(format!("Effects · {name}"))
+            .id(egui::Id::new("channel_effects"))
+            .default_width(560.)
+            .min_width(410.)
+            .vscroll(true)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui::rack::editor(
+                    ui,
+                    &mut channel.config.rack,
+                    &mut self.selected_effect,
+                    rate,
+                )
+            });
+        if channel.config.rack != old {
+            channel.audio.set_rack(&channel.config.rack);
+        }
+        if !open {
+            self.effects_channel = None;
         }
     }
 
@@ -356,6 +422,7 @@ impl eframe::App for MixerApp {
         CentralPanel::default()
             .frame(Frame::new().fill(ui::BACKGROUND).inner_margin(16))
             .show_inside(ui, |ui| self.mixer(ui));
+        self.effects(ui.ctx());
         if !self.channels.is_empty() || !self.backend.is_demo() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }

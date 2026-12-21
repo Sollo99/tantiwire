@@ -1,3 +1,5 @@
+pub mod rack;
+
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Frame, InnerResponse, Layout, Rect, RichText, Sense,
     Slider, Stroke, TextEdit, Ui, Visuals, pos2, vec2,
@@ -39,6 +41,7 @@ pub enum ChannelAction {
     Remove,
     MoveLeft,
     MoveRight,
+    Effects,
     #[cfg(target_os = "linux")]
     RouteChanged,
 }
@@ -173,15 +176,26 @@ pub fn channel_strip(
                     audio.set_controls(config);
                 }
                 ui.add_space(4.0);
-                if ui
-                    .add_sized(
-                        [STRIP_WIDTH, 20.0],
-                        Button::new(RichText::new("Remove").small().color(MUTED_TEXT)).frame(false),
-                    )
-                    .clicked()
-                {
-                    action = Some(ChannelAction::Remove);
-                }
+                ui.horizontal(|ui| {
+                    let label = if config.rack.bypass {
+                        "FX bypassed".to_owned()
+                    } else {
+                        format!("Effects ({})", config.rack.enabled_count())
+                    };
+                    if ui.button(label).clicked() {
+                        action = Some(ChannelAction::Effects);
+                    }
+                    if ui
+                        .add_sized(
+                            [70.0, 20.0],
+                            Button::new(RichText::new("Remove").small().color(MUTED_TEXT))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        action = Some(ChannelAction::Remove);
+                    }
+                });
                 action
             })
             .inner
