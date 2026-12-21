@@ -9,6 +9,9 @@ use crate::{
     mixer::{ChannelConfig, MAX_GAIN_DB, MAX_NAME_LENGTH, MIN_GAIN_DB, Signal},
 };
 
+#[cfg(target_os = "linux")]
+use crate::backend::pipewire::{InputPort, RouteState};
+
 pub const BACKGROUND: Color32 = Color32::from_rgb(16, 20, 24);
 pub const SURFACE: Color32 = Color32::from_rgb(23, 29, 34);
 pub const ACCENT: Color32 = Color32::from_rgb(94, 228, 206);
@@ -36,6 +39,17 @@ pub enum ChannelAction {
     Remove,
     MoveLeft,
     MoveRight,
+    #[cfg(target_os = "linux")]
+    RouteChanged,
+}
+
+pub enum InputOptions<'a> {
+    Demo(&'a [Signal]),
+    #[cfg(target_os = "linux")]
+    PipeWire {
+        available: &'a [InputPort],
+        state: Option<&'a RouteState>,
+    },
 }
 
 pub fn channel_strip(
@@ -44,6 +58,7 @@ pub fn channel_strip(
     audio: &ChannelAudio,
     index: usize,
     count: usize,
+    input: InputOptions<'_>,
 ) -> InnerResponse<Option<ChannelAction>> {
     Frame::new()
         .fill(SURFACE)
@@ -88,14 +103,24 @@ pub fn channel_strip(
                 ui.add_space(6.0);
                 ui.label(RichText::new("INPUT").small().color(MUTED_TEXT));
                 let previous_signal = config.signal;
-                ComboBox::from_id_salt("input")
-                    .width(STRIP_WIDTH)
-                    .selected_text(config.signal.label())
-                    .show_ui(ui, |ui| {
-                        for signal in Signal::ALL {
-                            ui.selectable_value(&mut config.signal, signal, signal.label());
+                match input {
+                    InputOptions::Demo(signals) => {
+                        ComboBox::from_id_salt("input")
+                            .width(STRIP_WIDTH)
+                            .selected_text(config.signal.label())
+                            .show_ui(ui, |ui| {
+                                for &signal in signals {
+                                    ui.selectable_value(&mut config.signal, signal, signal.label());
+                                }
+                            });
+                    }
+                    #[cfg(target_os = "linux")]
+                    InputOptions::PipeWire { available, state } => {
+                        if pipewire_input(ui, config, available, state) {
+                            action = Some(ChannelAction::RouteChanged);
                         }
-                    });
+                    }
+                }
                 ui.add_space(10.0);
                 ui.separator();
                 let levels = audio.levels();
@@ -161,6 +186,71 @@ pub fn channel_strip(
             })
             .inner
         })
+}
+
+#[cfg(target_os = "linux")]
+fn pipewire_input(
+    ui: &mut Ui,
+    config: &mut ChannelConfig,
+    available: &[InputPort],
+    state: Option<&RouteState>,
+) -> bool {
+    let label = config.input.as_ref().map_or_else(
+        || "No input".into(),
+        |key| {
+            available
+                .iter()
+                .find(|input| &input.key == key)
+                .map_or_else(
+                    || format!("{} / {}", key.node, key.port),
+                    |input| input.label.clone(),
+                )
+        },
+    );
+    let mut changed = false;
+    ComboBox::from_id_salt("input")
+        .width(STRIP_WIDTH)
+        .truncate()
+        .selected_text(&label)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(config.input.is_none(), "No input")
+                .clicked()
+            {
+                changed = config.input.take().is_some();
+            }
+            for input in available {
+                let selected = config.input.as_ref() == Some(&input.key);
+                if ui
+                    .selectable_label(selected, &input.label)
+                    .on_hover_text(&input.key.node)
+                    .clicked()
+                    && !selected
+                {
+                    config.input = Some(input.key.clone());
+                    changed = true;
+                }
+            }
+        })
+        .response
+        .on_hover_text(label);
+    let (message, color) = match state {
+        _ if config.input.is_none() => ("Unassigned", MUTED_TEXT),
+        Some(RouteState::Linked) if !changed => ("Linked to virtual source", ACCENT),
+        Some(RouteState::Missing) if !changed => ("Input unavailable", WARNING),
+        Some(RouteState::Failed(error)) if !changed => {
+            ui.label(
+                RichText::new("Route failed · retrying")
+                    .small()
+                    .color(WARNING),
+            )
+            .on_hover_text(error);
+            return changed;
+        }
+        _ => ("Waiting for route", MUTED_TEXT),
+    };
+    ui.label(RichText::new(message).small().color(color));
+    changed
 }
 
 fn meter(ui: &mut Ui, levels: Levels) {
@@ -246,9 +336,16 @@ mod tests {
                             .push_id(index, |ui| {
                                 let mut config =
                                     ChannelConfig::new("Reference tone", Signal::Sine440);
-                                channel_strip(ui, &mut config, &ChannelAudio::default(), index, 3)
-                                    .response
-                                    .rect
+                                channel_strip(
+                                    ui,
+                                    &mut config,
+                                    &ChannelAudio::default(),
+                                    index,
+                                    3,
+                                    InputOptions::Demo(&Signal::ALL),
+                                )
+                                .response
+                                .rect
                             })
                             .inner;
                         assert!(rect.width() <= STRIP_WIDTH + 36.0, "{rect:?}");

@@ -8,8 +8,11 @@ use crate::{
     audio::{ChannelAudio, Engine, SAMPLE_RATE},
     mixer::{ChannelConfig, MAX_CHANNELS, Signal},
     presets,
-    ui::{self, ChannelAction},
+    ui::{self, ChannelAction, InputOptions},
 };
+
+#[cfg(target_os = "linux")]
+use crate::backend::pipewire;
 
 struct Channel {
     id: u64,
@@ -17,8 +20,20 @@ struct Channel {
     audio: Arc<ChannelAudio>,
 }
 
+enum Backend {
+    Demo(Engine),
+    #[cfg(target_os = "linux")]
+    PipeWire(pipewire::Engine),
+}
+
+impl Backend {
+    fn is_demo(&self) -> bool {
+        matches!(self, Self::Demo(_))
+    }
+}
+
 pub struct MixerApp {
-    engine: Engine,
+    backend: Backend,
     channels: Vec<Channel>,
     next_id: u64,
     reveal_channel: Option<u64>,
@@ -29,7 +44,7 @@ pub struct MixerApp {
 impl MixerApp {
     pub fn new() -> io::Result<Self> {
         let mut app = Self {
-            engine: Engine::start()?,
+            backend: Backend::Demo(Engine::start()?),
             channels: Vec::new(),
             next_id: 1,
             reveal_channel: None,
@@ -66,12 +81,50 @@ impl MixerApp {
     }
 
     fn publish_channels(&self) {
-        self.engine.set_channels(
-            self.channels
-                .iter()
-                .map(|channel| Arc::clone(&channel.audio))
-                .collect(),
-        );
+        match &self.backend {
+            Backend::Demo(engine) => engine.set_channels(
+                self.channels
+                    .iter()
+                    .map(|channel| Arc::clone(&channel.audio))
+                    .collect(),
+            ),
+            #[cfg(target_os = "linux")]
+            Backend::PipeWire(engine) => engine.set_channels(
+                self.channels
+                    .iter()
+                    .map(|channel| pipewire::Route {
+                        channel_id: channel.id,
+                        input: channel.config.input.clone(),
+                        audio: Arc::clone(&channel.audio),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn switch_backend(&mut self, demo: bool) {
+        if self.backend.is_demo() == demo {
+            return;
+        }
+        let backend = if demo {
+            Engine::start().map(Backend::Demo)
+        } else {
+            pipewire::Engine::start().map(Backend::PipeWire)
+        };
+        match backend {
+            Ok(backend) => {
+                self.backend = backend;
+                for channel in &self.channels {
+                    channel.audio.publish_levels(Default::default());
+                }
+                self.publish_channels();
+                self.notice = None;
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not start audio backend: {error}"), true))
+            }
+        }
     }
 
     fn replace_channels(&mut self, configs: Vec<ChannelConfig>) {
@@ -83,17 +136,38 @@ impl MixerApp {
     }
 
     fn header(&mut self, ui: &mut Ui) {
+        let demo = self.backend.is_demo();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Linux Studio Mixer").size(24.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("DEMO MODE")
+                    RichText::new(if demo { "DEMO MODE" } else { "PIPEWIRE" })
                         .monospace()
                         .strong()
                         .color(ui::ACCENT),
                 );
             });
         });
+        #[cfg(target_os = "linux")]
+        ui.horizontal(|ui| {
+            let mut use_demo = demo;
+            ui.selectable_value(&mut use_demo, true, "Demo");
+            ui.selectable_value(&mut use_demo, false, "PipeWire");
+            self.switch_backend(use_demo);
+            if let Backend::PipeWire(engine) = &self.backend {
+                let snapshot = engine.snapshot();
+                let color = if snapshot.connected {
+                    ui::MUTED_TEXT
+                } else {
+                    ui::WARNING
+                };
+                ui.add(egui::Label::new(RichText::new(&snapshot.message).color(color)).truncate())
+                    .on_hover_text(&snapshot.message);
+            } else {
+                ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
+            }
+        });
+        #[cfg(not(target_os = "linux"))]
         ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -160,9 +234,14 @@ impl MixerApp {
 
     fn mixer(&mut self, ui: &mut Ui) {
         if self.channels.is_empty() {
-            ui.centered_and_justified(|ui| ui.label("Add a channel to meter a demo signal."));
+            ui.centered_and_justified(|ui| ui.label("Add a channel to select an input."));
             return;
         }
+        #[cfg(target_os = "linux")]
+        let snapshot = match &self.backend {
+            Backend::Demo(_) => None,
+            Backend::PipeWire(engine) => Some(engine.snapshot()),
+        };
         let mut action = None;
         let count = self.channels.len();
         let reveal = self.reveal_channel.take();
@@ -171,8 +250,24 @@ impl MixerApp {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     for (index, channel) in self.channels.iter_mut().enumerate() {
+                        let input = InputOptions::Demo(&Signal::ALL);
+                        #[cfg(target_os = "linux")]
+                        let input =
+                            snapshot
+                                .as_ref()
+                                .map_or(input, |snapshot| InputOptions::PipeWire {
+                                    available: &snapshot.inputs,
+                                    state: snapshot.routes.get(&channel.id),
+                                });
                         let response = ui.push_id(channel.id, |ui| {
-                            ui::channel_strip(ui, &mut channel.config, &channel.audio, index, count)
+                            ui::channel_strip(
+                                ui,
+                                &mut channel.config,
+                                &channel.audio,
+                                index,
+                                count,
+                                input,
+                            )
                         });
                         if reveal == Some(channel.id) {
                             response.inner.response.scroll_to_me(None);
@@ -191,12 +286,47 @@ impl MixerApp {
             Some((index, ChannelAction::MoveLeft)) => {
                 self.channels.swap(index, index - 1);
                 self.reveal_channel = Some(self.channels[index - 1].id);
+                self.publish_channels();
             }
             Some((index, ChannelAction::MoveRight)) => {
                 self.channels.swap(index, index + 1);
                 self.reveal_channel = Some(self.channels[index + 1].id);
+                self.publish_channels();
             }
+            #[cfg(target_os = "linux")]
+            Some((_, ChannelAction::RouteChanged)) => self.publish_channels(),
             None => {}
+        }
+    }
+
+    fn backend_status(&self, ui: &mut Ui) {
+        match &self.backend {
+            Backend::Demo(_) => {
+                ui.label(RichText::new(format!("{} kHz", SAMPLE_RATE / 1000)).monospace());
+            }
+            #[cfg(target_os = "linux")]
+            Backend::PipeWire(engine) => {
+                let snapshot = engine.snapshot();
+                ui.label(
+                    snapshot
+                        .rate
+                        .map_or_else(|| "Rate unavailable".into(), |rate| format!("{rate} Hz")),
+                );
+                ui.separator();
+                ui.label(format!(
+                    "{} devices / {} inputs",
+                    snapshot.devices,
+                    snapshot.inputs.len()
+                ));
+                ui.separator();
+                ui.label(snapshot.source_channels.map_or_else(
+                    || "Virtual source unavailable".into(),
+                    |channels| format!("Linux Studio Mixer · {channels} out"),
+                ))
+                .on_hover_text(
+                    "Select Linux Studio Mixer as the input in another PipeWire application",
+                );
+            }
         }
     }
 }
@@ -212,7 +342,7 @@ impl eframe::App for MixerApp {
             .frame(Frame::new().fill(ui::SURFACE).inner_margin(12))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} kHz", SAMPLE_RATE / 1000)).monospace());
+                    self.backend_status(ui);
                     ui.separator();
                     ui.label(format!("{} channels", self.channels.len()));
                     if let Some((message, is_error)) = &self.notice {
@@ -226,7 +356,7 @@ impl eframe::App for MixerApp {
         CentralPanel::default()
             .frame(Frame::new().fill(ui::BACKGROUND).inner_margin(16))
             .show_inside(ui, |ui| self.mixer(ui));
-        if !self.channels.is_empty() {
+        if !self.channels.is_empty() || !self.backend.is_demo() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
     }
