@@ -1,14 +1,27 @@
 # Linux Studio Mixer
 
-Linux Studio Mixer is a native desktop mixer for Linux. Version 0.1 is an offline demo that generates and processes audio in memory. It runs without a PipeWire server or physical audio devices. Its output is shown on the meters.
+Linux Studio Mixer is a native desktop mixer for Linux. It combines selected PipeWire capture ports into a virtual multichannel source. The offline demo generates and processes audio in memory and runs without an audio server or physical devices.
 
-## Run the demo
+## Build and run
 
-Install Rust stable 1.92 or newer. On Linux, use a Wayland or X11 desktop with working OpenGL drivers. On Windows, use the Rust MSVC toolchain and the Visual Studio C++ build tools.
+Install Rust stable 1.92 or newer. A Linux build needs a C toolchain, pkg-config, libclang, and the PipeWire and SPA development headers. Use a Wayland or X11 desktop with working OpenGL drivers. A PipeWire session with a session manager such as WirePlumber makes the system capture devices available. On Windows, use the Rust MSVC toolchain and the Visual Studio C++ build tools to build the demo.
 
 ```sh
 cargo run --locked
 ```
+
+## PipeWire mode
+
+1. Select **PipeWire** in the mixer toolbar on Linux.
+2. Select a capture port for each channel. The entries include the source name and individual port, so the left and right inputs of a stereo interface can feed separate mixer channels.
+3. Select **Linux Studio Mixer** as the input in a PipeWire-compatible application. The mixer channel order defines the virtual source channel order. Use a multichannel client to access all the outputs.
+4. Use **Save preset** to keep the input assignments. A missing input produces silence and reconnects when its saved node and port names return.
+
+The virtual source uses mono, stereo, and left/right/center layouts for one, two, and three strips respectively. Larger configurations use numbered AUX channels. Adding, removing, or reordering strips recreates the virtual node and briefly interrupts external clients. Changing an input assignment replaces its route on the existing node. Switching to **Demo** or closing the mixer removes its virtual source and links.
+
+The native backend follows PipeWire's graph rate and quantum. PipeWire manages hardware resampling and graph scheduling. Long-duration alignment across different USB clocks still needs physical testing.
+
+## Demo mode
 
 The demo opens with a 440 Hz reference tone, a 110 Hz low tone, and white noise. Add, rename, move, or remove channels from the mixer. Each channel has a signal selector, a vertical gain fader from -60 to +18 dB, and a mute button. The demo supports up to 32 channels.
 
@@ -16,7 +29,7 @@ The peak and RMS meters display levels after gain and mute in dBFS. A peak at or
 
 ## Presets
 
-**Save preset** stores one versioned JSON preset with the channel order, names, signals, gain, and mute state. **Load preset** reloads the last saved preset. The demo loads that file on startup when present. Hover over either button to see the full path.
+**Save preset** stores one versioned JSON preset with the channel order, names, demo signals, gain, mute state, and PipeWire node and port names. **Load preset** reloads the last saved preset. The mixer loads that file on startup when present and opens in Demo mode. Version 1 presets load with unassigned PipeWire inputs. Hover over either button to see the full path.
 
 | Platform | Preset path |
 | --- | --- |
@@ -25,7 +38,7 @@ The peak and RMS meters display levels after gain and mute in dBFS. A peak at or
 
 ## Development
 
-The demo backend fills a preallocated block on a worker thread. The DSP applies gain and calculates peak and RMS from the processed block. Each channel publishes its two measurements together through an atomic snapshot. The interface redraws independently of the worker, and preset I/O runs outside sample processing.
+The demo backend fills a preallocated block on a worker thread. The Linux backend uses a PipeWire control thread for registry events and link management. A native PipeWire filter processes mono float ports in the graph callback. Both backends share the gain, mute, and metering DSP. The callback uses PipeWire buffers and atomics. GUI rendering and preset I/O run independently.
 
 ```sh
 cargo fmt --all -- --check
