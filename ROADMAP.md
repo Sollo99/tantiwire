@@ -64,13 +64,16 @@ Validated the stereo monitor bus with synthetic PipeWire sources and a separate 
 
 ## v0.5 | Plugin Support
 
-- [ ] Implement LADSPA plugin hosting.
-- [ ] Implement LV2 plugin hosting.
-- [ ] Add plugin discovery.
-- [ ] Generate plugin parameter controls.
-- [ ] Support effect reordering and plugin presets.
+- [x] Implement mono LADSPA plugin hosting.
+- [x] Implement mono LV2 plugin hosting.
+- [x] Add plugin discovery from standard Linux plugin paths.
+- [x] Generate plugin parameter controls, including a model path for Neural Amp Modeler LV2.
+- [x] Support effect reordering and save plugin settings in mixer presets.
+- [ ] Validate Neural Amp Modeler with a physical guitar input and measure monitoring latency.
 
 **Done when:** External audio plugins can be used alongside native DSP effects.
+
+Validated native LADSPA and LV2 gain fixtures, an LV2 strip receiving synthetic audio through PipeWire, and Neural Amp Modeler LV2 processing a WaveNet model at 48 kHz in Linux.
 
 ## v0.6 | Stability and Usability
 

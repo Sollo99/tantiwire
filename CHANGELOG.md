@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Added mono LADSPA and LV2 discovery and hosting in Linux PipeWire mode.
+- Added ordered external effects with generated controls, per-stage bypass, and a model path for Neural Amp Modeler LV2.
+- Added external plugin settings to preset schema 5 with support for reading versions 1 through 4.
+
 ## 0.4.1
 
 - Renamed the application and PipeWire virtual source to TantiWire.
