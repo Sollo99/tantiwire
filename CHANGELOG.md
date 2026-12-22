@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Renamed the application and PipeWire virtual source to TantiWire.
+- Moved new preset saves to the TantiWire configuration directory and kept read support for the previous location.
+
 ## 0.4.0
 
 - Added solo, polarity inversion, and two stereo buses with per-channel sends, pan, and master gain.
