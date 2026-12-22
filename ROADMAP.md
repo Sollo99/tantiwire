@@ -48,16 +48,19 @@ Validated filter response, gate and compressor dynamics, limiter delay and ceili
 
 ## v0.4 | Advanced Mixer
 
-- [ ] Implement solo and polarity inversion.
-- [ ] Add buses and monitoring.
-- [ ] Implement visual audio routing.
-- [ ] Add real-time FFT spectrum analyzer.
-- [ ] Implement latency compensation.
+- [x] Implement solo and polarity inversion.
+- [x] Add buses and monitoring.
+- [x] Implement visual audio routing.
+- [x] Add real-time FFT spectrum analyzer.
+- [x] Implement latency compensation for DSP paths.
+- [x] Display sample rate, quantum, DSP and driver delay, and observed XRUN recoveries.
+- [x] Bound callback memory and skip inactive sends and spectrum capture.
 - [ ] Validate synchronization across independent USB devices.
-- [ ] Display sample rate, quantum, latency and XRUNs.
-- [ ] Optimize CPU and memory usage.
+- [ ] Validate monitoring latency on physical audio outputs.
 
 **Done when:** Multiple devices and channels operate reliably during long-running capture and routing.
+
+Validated the stereo monitor bus with synthetic PipeWire sources and a separate sink. The sink received aligned channels with 240 frames of lookahead on only one input. The bus spectrum found the expected tone, and the mixer reported the sink as unavailable when it disconnected.
 
 ## v0.5 | Plugin Support
 

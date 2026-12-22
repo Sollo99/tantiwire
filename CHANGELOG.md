@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added solo, polarity inversion, and two stereo buses with per-channel sends, pan, and master gain.
+- Added a routing matrix, optional stereo PipeWire monitoring, and a live FFT spectrum for strips and buses.
+- Added DSP latency alignment and status readouts for quantum, DSP delay, graph driver delay, and XRUN recoveries.
+- Added routing and mixer settings to preset schema 4 with support for reading versions 1 through 3.
+
 ## 0.3.0
 
 - Added independent effect racks with high-pass and low-pass filters, parametric EQ, noise gate, compressor, and sample-peak lookahead limiter.
