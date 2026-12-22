@@ -14,6 +14,14 @@ pub struct InputPort {
     pub port_id: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StereoSink {
+    pub name: String,
+    pub label: String,
+    pub node_id: u32,
+    pub ports: [u32; 2],
+}
+
 struct Node {
     name: String,
     description: Option<String>,
@@ -25,6 +33,7 @@ struct Port {
     node_id: u32,
     name: String,
     output: bool,
+    side: Option<usize>,
 }
 
 #[derive(Default)]
@@ -78,6 +87,11 @@ impl Graph {
                             node_id,
                             name: name.into(),
                             output: direction == "out",
+                            side: match get("audio.channel") {
+                                Some("FL") => Some(0),
+                                Some("FR") => Some(1),
+                                _ => None,
+                            },
                         },
                     );
                 }
@@ -140,9 +154,44 @@ impl Graph {
     }
 
     pub fn input_port_id(&self, node_id: u32, name: &str) -> Option<u32> {
+        self.port_id(node_id, name, false)
+    }
+
+    pub fn output_port_id(&self, node_id: u32, name: &str) -> Option<u32> {
+        self.port_id(node_id, name, true)
+    }
+
+    fn port_id(&self, node_id: u32, name: &str, output: bool) -> Option<u32> {
         self.ports.iter().find_map(|(&id, port)| {
-            (port.node_id == node_id && !port.output && port.name == name).then_some(id)
+            (port.node_id == node_id && port.output == output && port.name == name).then_some(id)
         })
+    }
+
+    pub fn stereo_sinks(&self) -> Vec<StereoSink> {
+        let mut sinks = Vec::new();
+        for (&node_id, node) in &self.nodes {
+            if node.media_class != "Audio/Sink" && !node.media_class.starts_with("Audio/Sink/") {
+                continue;
+            }
+            let side = |channel| {
+                let mut ports = self.ports.iter().filter_map(|(&id, port)| {
+                    (port.node_id == node_id && !port.output && port.side == Some(channel))
+                        .then_some(id)
+                });
+                let port = ports.next()?;
+                ports.next().is_none().then_some(port)
+            };
+            if let (Some(left), Some(right)) = (side(0), side(1)) {
+                sinks.push(StereoSink {
+                    name: node.name.clone(),
+                    label: node.description.as_ref().unwrap_or(&node.name).clone(),
+                    node_id,
+                    ports: [left, right],
+                });
+            }
+        }
+        sinks.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.name.cmp(&b.name)));
+        sinks
     }
 
     pub fn published(&self, node_id: u32, name: &str, channels: usize) -> bool {
