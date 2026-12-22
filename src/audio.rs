@@ -190,10 +190,23 @@ impl ChannelProcessor {
     }
 
     pub fn apply(&mut self, sample: f32) -> f32 {
-        let filtered = self.rack.apply(self.polarity.apply(sample));
+        let filtered = self.apply_rack(sample);
+        self.apply_fader(filtered)
+    }
+
+    pub fn apply_rack(&mut self, sample: f32) -> f32 {
+        self.rack.apply(self.polarity.apply(sample))
+    }
+
+    pub fn apply_fader(&mut self, filtered: f32) -> f32 {
         let amplified = self.gain.apply(filtered);
         self.mute
             .apply(self.delay.apply(self.rack.limit(amplified)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn rack_bypassed(&self) -> bool {
+        self.settings.bypass
     }
 
     pub fn sends(&mut self, sample: f32) -> Option<StereoBuses> {

@@ -5,6 +5,7 @@ mod audio;
 mod backend;
 mod dsp;
 mod mixer;
+mod plugins;
 mod presets;
 mod ui;
 

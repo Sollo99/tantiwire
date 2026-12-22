@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::dsp::rack::RackSettings;
+use crate::{dsp::rack::RackSettings, plugins::PluginSettings};
 
 pub const MAX_CHANNELS: usize = 32;
 pub const MAX_NAME_LENGTH: usize = 48;
@@ -68,6 +68,8 @@ pub struct ChannelConfig {
     pub input: Option<PortKey>,
     #[serde(default)]
     pub rack: RackSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<PluginSettings>,
     #[serde(default)]
     pub solo: bool,
     #[serde(default)]
@@ -87,6 +89,7 @@ impl ChannelConfig {
             muted: false,
             input: None,
             rack: RackSettings::default(),
+            plugins: Vec::new(),
             solo: false,
             invert_polarity: false,
             sends: [false; BUS_COUNT],

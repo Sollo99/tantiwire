@@ -20,6 +20,7 @@ use crate::{
     },
     dsp::Meter,
     mixer::{BUS_COUNT, MAX_CHANNELS},
+    plugins::host::{BLOCK, Rack},
 };
 
 const FLOAT_BYTES: usize = size_of::<f32>();
@@ -52,15 +53,17 @@ impl<'core> Filter<'core> {
     pub fn new(
         core: &'core pw::core::Core,
         node_name: &str,
-        controls: &[Arc<ChannelAudio>],
+        tracks: Vec<(Arc<ChannelAudio>, Rack)>,
         enabled_buses: [bool; BUS_COUNT],
         shared: Arc<MixerAudio>,
+        plugin_rate: u32,
     ) -> io::Result<Self> {
-        let mut layout = positions(controls.len());
+        let track_count = tracks.len();
+        let mut layout = positions(track_count);
         for (bus, enabled) in enabled_buses.into_iter().enumerate() {
             if enabled {
                 for side in 0..2 {
-                    layout.push(bus_position(controls.len(), bus, side));
+                    layout.push(bus_position(track_count, bus, side));
                 }
             }
         }
@@ -87,18 +90,19 @@ impl<'core> Filter<'core> {
             raw,
             listener: Box::new(MaybeUninit::zeroed()),
             process_state: Box::new(UnsafeCell::new(Process {
-                tracks: Vec::with_capacity(controls.len()),
+                tracks: Vec::with_capacity(track_count),
                 buses: [[None; 2]; BUS_COUNT],
                 shared,
                 mix: MixProcessor::new(),
                 driver: None,
                 recovering: false,
                 xruns: 0,
+                plugin_rate,
             })),
             _core: PhantomData,
-            active_inputs: Vec::with_capacity(controls.len()),
+            active_inputs: Vec::with_capacity(track_count),
         };
-        for (index, (controls, position)) in controls.iter().zip(&layout).enumerate() {
+        for (index, ((controls, rack), position)) in tracks.into_iter().zip(&layout).enumerate() {
             let input = filter.add_port(spa::SPA_DIRECTION_INPUT, &input_name(index), None)?;
             let output = filter.add_port(
                 spa::SPA_DIRECTION_OUTPUT,
@@ -110,10 +114,12 @@ impl<'core> Filter<'core> {
             filter.process_state.get_mut().tracks.push(Track {
                 input,
                 output,
-                controls: Arc::clone(controls),
+                controls,
                 active,
                 processor: ChannelProcessor::new(),
                 meter: Meter::default(),
+                rack,
+                samples: Box::new([0.; BLOCK]),
             });
         }
         for (bus, names) in BUS_PORT_NAMES.into_iter().enumerate() {
@@ -122,7 +128,7 @@ impl<'core> Filter<'core> {
                     let port = filter.add_port(
                         spa::SPA_DIRECTION_OUTPUT,
                         name,
-                        Some(&bus_position(controls.len(), bus, side)),
+                        Some(&bus_position(track_count, bus, side)),
                     )?;
                     filter.process_state.get_mut().buses[bus][side] = Some(port);
                 }
@@ -231,6 +237,7 @@ struct Process {
     driver: Option<u32>,
     recovering: bool,
     xruns: u64,
+    plugin_rate: u32,
 }
 
 struct Track {
@@ -240,6 +247,8 @@ struct Track {
     active: Arc<AtomicBool>,
     processor: ChannelProcessor,
     meter: Meter,
+    rack: Rack,
+    samples: Box<[f32; BLOCK]>,
 }
 
 static EVENTS: sys::pw_filter_events = sys::pw_filter_events {
@@ -318,32 +327,57 @@ unsafe extern "C" fn process(data: *mut c_void, position: *mut spa::spa_io_posit
             .map(|buffer| buffer.as_mut().and_then(|buffer| buffer.output(frames)))
     });
     let tap = state.mix.begin(&state.shared, rate);
-    for index in 0..frames {
-        let mut mix = MixFrame::default();
+    let processing_plugins: [bool; MAX_CHANNELS] = std::array::from_fn(|i| {
+        state.tracks.get_mut(i).is_some_and(|track| {
+            rate == state.plugin_rate && track.rack.prepare(rate, track.processor.rack_bypassed())
+        })
+    });
+    for start in (0..frames).step_by(BLOCK) {
+        let frames_in_block = (frames - start).min(BLOCK);
         for (i, track) in state.tracks.iter_mut().enumerate() {
-            let sample = if active[i] {
-                input[i].as_ref().map_or(0., |buffer| buffer.read(index))
-            } else {
-                0.
-            };
-            let processed = track.processor.apply(sample);
-            let sample = if active[i] { processed } else { 0. };
-            if let Some(buffer) = &output[i] {
-                buffer.write(index, sample);
+            if !processing_plugins[i] {
+                continue;
             }
-            track.meter.push(sample);
-            mix.add_strip(
-                tap,
-                track.controls.id,
-                sample,
-                track.processor.sends(sample),
-            );
+            let samples = &mut track.samples[..frames_in_block];
+            let buffer = input[i].as_ref().filter(|_| active[i]);
+            for (offset, sample) in samples.iter_mut().enumerate() {
+                *sample = track
+                    .processor
+                    .apply_rack(buffer.map_or(0., |buffer| buffer.read(start + offset)));
+            }
+            track.rack.run(samples);
         }
-        let mixed = state.mix.render_frame(&state.shared, tap, mix);
-        for (ports, stereo) in bus_output.iter().zip(mixed) {
-            for (port, sample) in ports.iter().zip(stereo) {
-                if let Some(port) = port {
-                    port.write(index, sample);
+        for offset in 0..frames_in_block {
+            let index = start + offset;
+            let mut mix = MixFrame::default();
+            for (i, track) in state.tracks.iter_mut().enumerate() {
+                let processed = if processing_plugins[i] {
+                    track.processor.apply_fader(track.samples[offset])
+                } else {
+                    let sample = input[i]
+                        .as_ref()
+                        .filter(|_| active[i])
+                        .map_or(0., |buffer| buffer.read(index));
+                    track.processor.apply(sample)
+                };
+                let sample = if active[i] { processed } else { 0. };
+                if let Some(buffer) = &output[i] {
+                    buffer.write(index, sample);
+                }
+                track.meter.push(sample);
+                mix.add_strip(
+                    tap,
+                    track.controls.id,
+                    sample,
+                    track.processor.sends(sample),
+                );
+            }
+            let mixed = state.mix.render_frame(&state.shared, tap, mix);
+            for (ports, stereo) in bus_output.iter().zip(mixed) {
+                for (port, sample) in ports.iter().zip(stereo) {
+                    if let Some(port) = port {
+                        port.write(index, sample);
+                    }
                 }
             }
         }

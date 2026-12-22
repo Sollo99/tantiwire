@@ -1,6 +1,6 @@
 [package]
 name = "tantiwire"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.92"
 
@@ -14,3 +14,4 @@ tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = "0.10.1"
+libloading = "0.8"

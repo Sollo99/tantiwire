@@ -25,8 +25,9 @@ use pipewire::{
 };
 
 use crate::{
-    audio::{ChannelAudio, MixerAudio},
+    audio::{ChannelAudio, MixerAudio, SAMPLE_RATE},
     mixer::{BUS_COUNT, PortKey},
+    plugins::{PluginSettings, host},
 };
 use filter::{BUS_PORT_NAMES, Filter, input_name};
 use graph::{Graph, SOURCE_NODE_PREFIX, resolve};
@@ -41,6 +42,7 @@ pub struct Route {
     pub channel_id: u64,
     pub input: Option<PortKey>,
     pub audio: Arc<ChannelAudio>,
+    pub plugins: Vec<PluginSettings>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -230,8 +232,10 @@ fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(
         })
         .register();
     let handshake = Instant::now();
-    let mut current_tracks = Vec::new();
+    let mut current_tracks: Vec<(u64, Vec<PluginSettings>)> = Vec::new();
     let mut current_buses = [false; BUS_COUNT];
+    let mut plugin_rate = SAMPLE_RATE;
+    let mut plugin_errors = String::new();
     let mut filter = None;
     let mut links = HashMap::new();
     let mut monitor_links = [None, None];
@@ -266,12 +270,22 @@ fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(
             continue;
         }
 
+        let active_plugins = desired
+            .routes
+            .iter()
+            .flat_map(|route| &route.plugins)
+            .any(|plugin| plugin.enabled);
+        let rate = shared
+            .mix
+            .timing()
+            .map_or(plugin_rate, |timing| timing.rate);
         if !desired
             .routes
             .iter()
-            .map(|route| route.channel_id)
-            .eq(current_tracks.iter().copied())
+            .map(|route| (route.channel_id, &route.plugins))
+            .eq(current_tracks.iter().map(|(id, plugins)| (*id, plugins)))
             || desired.buses != current_buses
+            || (active_plugins && rate != plugin_rate)
         {
             monitor_links = [None, None];
             links.clear();
@@ -282,9 +296,10 @@ fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(
             current_tracks = desired
                 .routes
                 .iter()
-                .map(|route| route.channel_id)
+                .map(|route| (route.channel_id, route.plugins.clone()))
                 .collect();
             current_buses = desired.buses;
+            plugin_rate = rate;
             for route in &desired.routes {
                 route.audio.publish_levels(Default::default());
             }
@@ -301,17 +316,33 @@ fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(
             }
         }
         if filter.is_none() && !desired.routes.is_empty() && Instant::now() >= try_filter_at {
-            let controls: Vec<_> = desired
+            let catalog = active_plugins.then(host::Catalog::scan);
+            let mut errors = Vec::new();
+            let tracks = desired
                 .routes
                 .iter()
-                .map(|route| Arc::clone(&route.audio))
+                .enumerate()
+                .map(|(index, route)| {
+                    let (rack, failures) = catalog
+                        .as_ref()
+                        .map(|catalog| catalog.prepare(&route.plugins, plugin_rate))
+                        .unwrap_or_default();
+                    errors.extend(
+                        failures
+                            .into_iter()
+                            .map(|error| format!("Strip {}: {error}", index + 1)),
+                    );
+                    (Arc::clone(&route.audio), rack)
+                })
                 .collect();
+            plugin_errors = errors.join(" · ");
             match Filter::new(
                 &core,
                 name,
-                &controls,
+                tracks,
                 desired.buses,
                 Arc::clone(&shared.mix),
+                plugin_rate,
             ) {
                 Ok(source) => {
                     filter = Some(source);
@@ -361,7 +392,13 @@ fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(
             shared,
             Snapshot {
                 message: filter_error.as_ref().map_or_else(
-                    || "PipeWire connected".into(),
+                    || {
+                        if plugin_errors.is_empty() {
+                            "PipeWire connected".into()
+                        } else {
+                            plugin_errors.clone()
+                        }
+                    },
                     |error| format!("Virtual source error: {error}"),
                 ),
                 connected: true,

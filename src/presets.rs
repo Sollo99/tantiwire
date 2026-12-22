@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const MAX_PRESET_BYTES: u64 = 512 * 1024;
 
 #[derive(Deserialize)]
@@ -131,6 +131,9 @@ pub fn save(path: &Path, channels: &[ChannelConfig], mixer: MixerSettings) -> io
     };
     serde_json::to_writer_pretty(&mut temporary, &preset).map_err(io::Error::other)?;
     temporary.write_all(b"\n")?;
+    if temporary.as_file().metadata()?.len() > MAX_PRESET_BYTES {
+        return Err(invalid("Preset exceeds 512 KiB"));
+    }
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -150,6 +153,9 @@ fn validate(channels: &[ChannelConfig], mixer: MixerSettings) -> io::Result<()> 
         return Err(invalid("Invalid bus gain"));
     }
     for channel in channels {
+        if !crate::plugins::valid_chain(&channel.plugins) {
+            return Err(invalid("Invalid plugin settings"));
+        }
         if !(-1.0..=1.0).contains(&channel.pan) {
             return Err(invalid("Invalid pan"));
         }
@@ -229,6 +235,20 @@ mod tests {
         channels[1].rack.stage_mut(Effect::Bell).enabled = true;
         channels[1].rack.stage_mut(Effect::Bell).values[1] = 6.;
         channels[1].rack.order.swap(2, 3);
+        channels[1].plugins = vec![
+            crate::plugins::PluginSettings {
+                id: crate::plugins::PluginId::Lv2("urn:example:amp".into()),
+                enabled: true,
+                controls: [("drive".into(), 0.5)].into(),
+                model: Some("/models/amp.nam".into()),
+            },
+            crate::plugins::PluginSettings {
+                id: crate::plugins::PluginId::Ladspa(1234),
+                enabled: false,
+                controls: Default::default(),
+                model: None,
+            },
+        ];
         channels.swap(0, 1);
         let mixer = MixerSettings {
             align_latency: false,
@@ -248,7 +268,7 @@ mod tests {
         let path = directory.path().join("mixer.json");
         for contents in [
             "{",
-            r#"{"version":5,"channels":[]}"#,
+            r#"{"version":6,"channels":[]}"#,
             r#"{"version":4,"channels":[],"mixer":{"bus_gain_db":[-12,18]}}"#,
             r#"{"version":1,"channels":[{"name":"Tone","signal":"sine440","gain_db":19,"muted":false}]}"#,
         ] {

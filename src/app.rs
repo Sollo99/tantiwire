@@ -44,6 +44,8 @@ pub struct MixerApp {
     reveal_channel: Option<u64>,
     effects_channel: Option<u64>,
     selected_effect: Effect,
+    #[cfg(target_os = "linux")]
+    plugin_editor: ui::plugins::Editor,
     audio: Arc<MixerAudio>,
     mixer_settings: MixerSettings,
     routing_open: bool,
@@ -68,6 +70,8 @@ impl MixerApp {
             reveal_channel: None,
             effects_channel: None,
             selected_effect: Effect::HighPass,
+            #[cfg(target_os = "linux")]
+            plugin_editor: ui::plugins::Editor::default(),
             audio,
             mixer_settings: MixerSettings::default(),
             routing_open: false,
@@ -144,6 +148,7 @@ impl MixerApp {
                             channel_id: channel.id,
                             input: channel.config.input.clone(),
                             audio: Arc::clone(&channel.audio),
+                            plugins: channel.config.plugins.clone(),
                         })
                         .collect(),
                     buses,
@@ -394,6 +399,9 @@ impl MixerApp {
             #[cfg(target_os = "linux")]
             Some((_, ChannelAction::RouteChanged)) => self.publish_channels(),
             Some((index, ChannelAction::Effects)) => {
+                #[cfg(target_os = "linux")]
+                self.plugin_editor
+                    .open(&self.channels[index].config.plugins);
                 self.effects_channel = Some(self.channels[index].id);
             }
             None => {}
@@ -414,6 +422,8 @@ impl MixerApp {
         };
         let mut open = true;
         let old = channel.config.rack;
+        #[cfg(target_os = "linux")]
+        let mut plugins_changed = false;
         let name = if channel.config.name.trim().is_empty() {
             "Untitled channel"
         } else {
@@ -431,13 +441,32 @@ impl MixerApp {
                     &mut channel.config.rack,
                     &mut self.selected_effect,
                     rate,
-                )
+                );
+                #[cfg(target_os = "linux")]
+                {
+                    ui.separator();
+                    if let Some(plugins) = self.plugin_editor.show(
+                        ui, rate.unwrap_or(SAMPLE_RATE), self.backend.is_demo(),
+                        &channel.config.plugins,
+                    ) {
+                        plugins_changed = channel.config.plugins != plugins;
+                        channel.config.plugins = plugins;
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                if !channel.config.plugins.is_empty() {
+                    ui.label("External plugins are preserved in presets and run in PipeWire mode on Linux.");
+                }
             });
         if channel.config.rack != old {
             channel.audio.set_rack(&channel.config.rack);
         }
         if !open {
             self.effects_channel = None;
+        }
+        #[cfg(target_os = "linux")]
+        if plugins_changed {
+            self.publish_channels();
         }
     }
 
