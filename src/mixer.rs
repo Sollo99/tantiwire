@@ -8,6 +8,27 @@ pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 18.0;
 pub const MAX_PORT_NAME_BYTES: usize = 512;
 
+pub const BUS_COUNT: usize = 2;
+pub const BUS_NAMES: [&str; BUS_COUNT] = ["Bus A", "Bus B"];
+pub const MIN_BUS_GAIN_DB: f32 = -60.;
+pub const MAX_BUS_GAIN_DB: f32 = 0.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixerSettings {
+    pub align_latency: bool,
+    pub bus_gain_db: [f32; BUS_COUNT],
+}
+
+impl Default for MixerSettings {
+    fn default() -> Self {
+        Self {
+            align_latency: true,
+            bus_gain_db: [-12.; BUS_COUNT],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PortKey {
     pub node: String,
@@ -47,6 +68,14 @@ pub struct ChannelConfig {
     pub input: Option<PortKey>,
     #[serde(default)]
     pub rack: RackSettings,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub invert_polarity: bool,
+    #[serde(default)]
+    pub sends: [bool; BUS_COUNT],
+    #[serde(default)]
+    pub pan: f32,
 }
 
 impl ChannelConfig {
@@ -58,6 +87,10 @@ impl ChannelConfig {
             muted: false,
             input: None,
             rack: RackSettings::default(),
+            solo: false,
+            invert_polarity: false,
+            sends: [false; BUS_COUNT],
+            pan: 0.,
         }
     }
 }
