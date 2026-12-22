@@ -162,6 +162,15 @@ impl RackSettings {
         self.stages.iter().filter(|stage| stage.enabled).count()
     }
 
+    pub fn latency_frames(&self, rate: u32) -> usize {
+        let stage = self.stage(Effect::Limiter);
+        if self.bypass || !stage.enabled {
+            0
+        } else {
+            super::lookahead_samples(stage.values[1], rate)
+        }
+    }
+
     pub fn valid(&self) -> bool {
         ORDER.iter().all(|effect| self.order.contains(effect))
             && EFFECTS.iter().all(|&effect| {

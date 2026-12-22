@@ -6,7 +6,7 @@ use super::{
 use crate::dsp::db_to_gain;
 
 // 4095 delay frames cover 10 ms at rates through 384 kHz.
-const RING: usize = 4096;
+pub(super) const RING: usize = 4096;
 const MASK: usize = RING - 1;
 
 pub fn lookahead_samples(ms: f32, rate: u32) -> usize {

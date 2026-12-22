@@ -12,6 +12,8 @@ use filter::FilterStage;
 use limiter::Limiter;
 use settings::ORDER;
 
+pub const MAX_LATENCY_FRAMES: usize = limiter::RING - 1;
+
 struct Ramp {
     value: f32,
     target: f32,
