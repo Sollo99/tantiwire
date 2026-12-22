@@ -5,6 +5,7 @@ use eframe::egui::{
 };
 
 use crate::{
+    APP_NAME,
     audio::{ChannelAudio, Engine, MixerAudio, SAMPLE_RATE},
     dsp::{
         rack::Effect,
@@ -87,7 +88,7 @@ impl MixerApp {
                 ChannelConfig::new("Noise floor", Signal::WhiteNoise),
             ]
         };
-        let configs = match app.preset_path.as_deref().map(presets::load) {
+        let configs = match app.preset_path.as_deref().map(presets::load_default) {
             Some(Ok(preset)) => {
                 app.mixer_settings = preset.mixer;
                 app.audio.set_controls(preset.mixer);
@@ -194,7 +195,7 @@ impl MixerApp {
     fn header(&mut self, ui: &mut Ui) {
         let demo = self.backend.is_demo();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Linux Studio Mixer").size(24.0).strong());
+            ui.label(RichText::new(APP_NAME).size(24.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(if demo { "DEMO MODE" } else { "PIPEWIRE" })
@@ -306,7 +307,7 @@ impl MixerApp {
                             });
                     }
                     if load {
-                        match presets::load(path) {
+                        match presets::load_default(path) {
                             Ok(preset) => {
                                 self.mixer_settings = preset.mixer;
                                 self.audio.set_controls(preset.mixer);
@@ -470,7 +471,7 @@ impl MixerApp {
                             snapshot
                                 .source_channels
                                 .map_or("Virtual source unavailable".into(), |count| {
-                                    format!("Linux Studio Mixer · {count} outputs")
+                                    format!("{APP_NAME} · {count} outputs")
                                 }),
                         );
                     });

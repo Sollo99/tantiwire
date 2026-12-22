@@ -1,6 +1,6 @@
 [package]
-name = "linux-studio-mixer"
-version = "0.4.0"
+name = "tantiwire"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.92"
 

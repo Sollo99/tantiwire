@@ -4,7 +4,7 @@ use pipewire::{registry::GlobalObject, spa::utils::dict::DictRef, types::ObjectT
 
 use crate::mixer::{MAX_PORT_NAME_BYTES, PortKey};
 
-pub const SOURCE_NODE_PREFIX: &str = "linux-studio-mixer.source.";
+pub const SOURCE_NODE_PREFIX: &str = "tantiwire.source.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputPort {
@@ -240,7 +240,7 @@ mod tests {
     fn reuses_the_stable_mapping_after_a_source_returns_with_new_ids() {
         let mut graph = Graph::default();
         add_source(&mut graph, 30, 31, "alsa_input.usb-interface");
-        add_source(&mut graph, 40, 41, "linux-studio-mixer.source.123");
+        add_source(&mut graph, 40, 41, "tantiwire.source.123");
         let inputs = graph.inputs();
         assert_eq!(inputs.len(), 1);
         let key = inputs[0].key.clone();

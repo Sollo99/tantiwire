@@ -14,6 +14,7 @@ use std::{
 use pipewire::{self as pw, spa::sys as spa, sys};
 
 use crate::{
+    APP_NAME,
     audio::{
         ChannelAudio, ChannelProcessor, MixFrame, MixProcessor, MixerAudio, SAMPLE_RATE, Timing,
     },
@@ -21,7 +22,6 @@ use crate::{
     mixer::{BUS_COUNT, MAX_CHANNELS},
 };
 
-pub const SOURCE_DESCRIPTION: &str = "Linux Studio Mixer";
 const FLOAT_BYTES: usize = size_of::<f32>();
 
 pub fn input_name(index: usize) -> String {
@@ -66,8 +66,8 @@ impl<'core> Filter<'core> {
         }
         let props = pw::properties::properties! {
             "node.name" => node_name,
-            "node.description" => SOURCE_DESCRIPTION,
-            "media.name" => SOURCE_DESCRIPTION,
+            "node.description" => APP_NAME,
+            "media.name" => APP_NAME,
             "media.type" => "Audio",
             "media.category" => "Capture",
             "media.class" => "Audio/Source",
@@ -80,11 +80,7 @@ impl<'core> Filter<'core> {
         };
         // SAFETY: This runs on the core's loop thread. PipeWire takes ownership of props.
         let raw = unsafe {
-            sys::pw_filter_new(
-                core.as_raw_ptr(),
-                c"Linux Studio Mixer".as_ptr(),
-                props.into_raw(),
-            )
+            sys::pw_filter_new(core.as_raw_ptr(), c"TantiWire".as_ptr(), props.into_raw())
         };
         let raw = NonNull::new(raw).ok_or_else(io::Error::last_os_error)?;
         let mut filter = Self {

@@ -1693,19 +1693,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "linux-studio-mixer"
-version = "0.4.0"
-dependencies = [
- "directories",
- "eframe",
- "pipewire",
- "rustfft",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2988,6 +2975,19 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "tantiwire"
+version = "0.4.1"
+dependencies = [
+ "directories",
+ "eframe",
+ "pipewire",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

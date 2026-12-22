@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::{
+    APP_NAME,
     dsp::rack::Effect,
     mixer::{
         ChannelConfig, MAX_BUS_GAIN_DB, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH,
@@ -41,7 +42,25 @@ struct PresetRef<'a> {
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    ProjectDirs::from("", "", "LinuxStudioMixer").map(|dirs| dirs.config_dir().join("mixer.json"))
+    config_path(APP_NAME)
+}
+
+pub fn load_default(path: &Path) -> io::Result<MixerPreset> {
+    let legacy_path = config_path("LinuxStudioMixer");
+    load_with_fallback(path, legacy_path.as_deref())
+}
+
+fn config_path(app_name: &str) -> Option<PathBuf> {
+    ProjectDirs::from("", "", app_name).map(|dirs| dirs.config_dir().join("mixer.json"))
+}
+
+fn load_with_fallback(path: &Path, legacy_path: Option<&Path>) -> io::Result<MixerPreset> {
+    match load(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            legacy_path.map_or(Err(error), load)
+        }
+        result => result,
+    }
 }
 
 pub fn drum_inputs() -> Vec<ChannelConfig> {
@@ -79,7 +98,7 @@ pub fn drum_inputs() -> Vec<ChannelConfig> {
     channels
 }
 
-pub fn load(path: &Path) -> io::Result<MixerPreset> {
+fn load(path: &Path) -> io::Result<MixerPreset> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_PRESET_BYTES + 1)
@@ -165,6 +184,28 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_the_legacy_preset_only_when_the_new_preset_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let current = directory.path().join("current/mixer.json");
+        let legacy = directory.path().join("legacy/mixer.json");
+        let old_channels = [ChannelConfig::new("Previous", Signal::Sine440)];
+        let new_channels = [ChannelConfig::new("Current", Signal::Sine110)];
+        let settings = MixerSettings::default();
+        save(&legacy, &old_channels, settings).unwrap();
+
+        let read = || load_with_fallback(&current, Some(&legacy));
+        assert_eq!(read().unwrap().channels, old_channels);
+        assert!(!current.exists());
+
+        save(&current, &new_channels, settings).unwrap();
+        assert_eq!(read().unwrap().channels, new_channels);
+        assert_eq!(load(&legacy).unwrap().channels, old_channels);
+
+        fs::write(&current, "{").unwrap();
+        assert_eq!(read().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn saves_and_replaces_a_preset_without_losing_settings() {

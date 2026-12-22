@@ -10,6 +10,8 @@ mod ui;
 
 use eframe::egui::{self, ViewportBuilder};
 
+const APP_NAME: &str = "TantiWire";
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -19,7 +21,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Linux Studio Mixer",
+        APP_NAME,
         options,
         Box::new(|context| {
             context.egui_ctx.set_theme(egui::ThemePreference::Dark);
