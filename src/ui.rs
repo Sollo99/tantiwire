@@ -1,4 +1,5 @@
 pub mod rack;
+pub mod routing;
 
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Frame, InnerResponse, Layout, Rect, RichText, Sense,
@@ -172,7 +173,28 @@ pub fn channel_strip(
                 if mute {
                     config.muted = !config.muted;
                 }
-                if gain_changed || mute || previous_signal != config.signal {
+                let mut strip_changed = false;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(Button::selectable(config.solo, "Solo").frame_when_inactive(true))
+                        .clicked()
+                    {
+                        config.solo = !config.solo;
+                        strip_changed = true;
+                    }
+                    if ui
+                        .add(
+                            Button::selectable(config.invert_polarity, "Invert")
+                                .frame_when_inactive(true),
+                        )
+                        .on_hover_text("Invert input polarity")
+                        .clicked()
+                    {
+                        config.invert_polarity = !config.invert_polarity;
+                        strip_changed = true;
+                    }
+                });
+                if gain_changed || mute || strip_changed || previous_signal != config.signal {
                     audio.set_controls(config);
                 }
                 ui.add_space(4.0);

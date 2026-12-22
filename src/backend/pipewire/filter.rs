@@ -7,15 +7,18 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
 
 use pipewire::{self as pw, spa::sys as spa, sys};
 
 use crate::{
-    audio::{ChannelAudio, ChannelProcessor, SAMPLE_RATE},
+    audio::{
+        ChannelAudio, ChannelProcessor, MixFrame, MixProcessor, MixerAudio, SAMPLE_RATE, Timing,
+    },
     dsp::Meter,
+    mixer::{BUS_COUNT, MAX_CHANNELS},
 };
 
 pub const SOURCE_DESCRIPTION: &str = "Linux Studio Mixer";
@@ -24,6 +27,9 @@ const FLOAT_BYTES: usize = size_of::<f32>();
 pub fn input_name(index: usize) -> String {
     format!("input_{}", index + 1)
 }
+
+pub const BUS_PORT_NAMES: [[&str; 2]; BUS_COUNT] =
+    [["bus_a_left", "bus_a_right"], ["bus_b_left", "bus_b_right"]];
 
 fn positions(count: usize) -> Vec<String> {
     match count {
@@ -40,7 +46,6 @@ pub struct Filter<'core> {
     process_state: Box<UnsafeCell<Process>>,
     _core: PhantomData<&'core pw::core::Core>,
     active_inputs: Vec<Arc<AtomicBool>>,
-    rate: Arc<AtomicU32>,
 }
 
 impl<'core> Filter<'core> {
@@ -48,8 +53,17 @@ impl<'core> Filter<'core> {
         core: &'core pw::core::Core,
         node_name: &str,
         controls: &[Arc<ChannelAudio>],
+        enabled_buses: [bool; BUS_COUNT],
+        shared: Arc<MixerAudio>,
     ) -> io::Result<Self> {
-        let layout = positions(controls.len());
+        let mut layout = positions(controls.len());
+        for (bus, enabled) in enabled_buses.into_iter().enumerate() {
+            if enabled {
+                for side in 0..2 {
+                    layout.push(bus_position(controls.len(), bus, side));
+                }
+            }
+        }
         let props = pw::properties::properties! {
             "node.name" => node_name,
             "node.description" => SOURCE_DESCRIPTION,
@@ -61,7 +75,7 @@ impl<'core> Filter<'core> {
             "node.autoconnect" => "false",
             "node.always-process" => "true",
             "priority.session" => "1",
-            "audio.channels" => controls.len().to_string(),
+            "audio.channels" => layout.len().to_string(),
             "audio.position" => format!("[ {} ]", layout.join(" ")),
         };
         // SAFETY: This runs on the core's loop thread. PipeWire takes ownership of props.
@@ -73,17 +87,20 @@ impl<'core> Filter<'core> {
             )
         };
         let raw = NonNull::new(raw).ok_or_else(io::Error::last_os_error)?;
-        let rate = Arc::new(AtomicU32::new(0));
         let mut filter = Self {
             raw,
             listener: Box::new(MaybeUninit::zeroed()),
             process_state: Box::new(UnsafeCell::new(Process {
                 tracks: Vec::with_capacity(controls.len()),
-                rate: Arc::clone(&rate),
+                buses: [[None; 2]; BUS_COUNT],
+                shared,
+                mix: MixProcessor::new(),
+                driver: None,
+                recovering: false,
+                xruns: 0,
             })),
             _core: PhantomData,
             active_inputs: Vec::with_capacity(controls.len()),
-            rate,
         };
         for (index, (controls, position)) in controls.iter().zip(&layout).enumerate() {
             let input = filter.add_port(spa::SPA_DIRECTION_INPUT, &input_name(index), None)?;
@@ -100,7 +117,20 @@ impl<'core> Filter<'core> {
                 controls: Arc::clone(controls),
                 active,
                 processor: ChannelProcessor::new(),
+                meter: Meter::default(),
             });
+        }
+        for (bus, names) in BUS_PORT_NAMES.into_iter().enumerate() {
+            if enabled_buses[bus] {
+                for (side, name) in names.into_iter().enumerate() {
+                    let port = filter.add_port(
+                        spa::SPA_DIRECTION_OUTPUT,
+                        name,
+                        Some(&bus_position(controls.len(), bus, side)),
+                    )?;
+                    filter.process_state.get_mut().buses[bus][side] = Some(port);
+                }
+            }
         }
         // Set up all callback data before connecting. The graph thread owns it until destruction.
         // SAFETY: The hook, callback data and event table stay alive until pw_filter_destroy
@@ -174,13 +204,11 @@ impl<'core> Filter<'core> {
     pub fn set_input_active(&self, index: usize, active: bool) {
         self.active_inputs[index].store(active, Relaxed);
     }
+}
 
-    pub fn rate(&self) -> Option<u32> {
-        match self.rate.load(Relaxed) {
-            0 => None,
-            rate => Some(rate),
-        }
-    }
+fn bus_position(direct: usize, bus: usize, side: usize) -> String {
+    let first_aux = if direct > 3 { direct } else { 0 };
+    format!("AUX{}", first_aux + bus * 2 + side)
 }
 
 impl Drop for Filter<'_> {
@@ -201,7 +229,12 @@ fn result(code: i32) -> io::Result<()> {
 
 struct Process {
     tracks: Vec<Track>,
-    rate: Arc<AtomicU32>,
+    buses: [[Option<NonNull<c_void>>; 2]; BUS_COUNT],
+    shared: Arc<MixerAudio>,
+    mix: MixProcessor,
+    driver: Option<u32>,
+    recovering: bool,
+    xruns: u64,
 }
 
 struct Track {
@@ -210,6 +243,7 @@ struct Track {
     controls: Arc<ChannelAudio>,
     active: Arc<AtomicBool>,
     processor: ChannelProcessor,
+    meter: Meter,
 }
 
 static EVENTS: sys::pw_filter_events = sys::pw_filter_events {
@@ -234,38 +268,111 @@ unsafe extern "C" fn process(data: *mut c_void, position: *mut spa::spa_io_posit
     if frames == 0 || frames > u32::MAX as usize / FLOAT_BYTES {
         return;
     }
-    let rate = clock
+    let reported_rate = clock
         .rate
         .denom
         .checked_div(clock.rate.num)
         .filter(|rate| *rate != 0);
-    if let Some(rate) = rate {
-        state.rate.store(rate, Relaxed);
+    let rate = reported_rate.unwrap_or(SAMPLE_RATE);
+    let mut any_solo = false;
+    let mut max_latency = 0;
+    for track in &mut state.tracks {
+        let timing = track.processor.prepare(&track.controls, rate);
+        any_solo |= timing.solo;
+        max_latency = max_latency.max(timing.latency);
+    }
+    let compensation = if state.shared.aligned() {
+        max_latency
+    } else {
+        0
+    };
+    for track in &mut state.tracks {
+        track.processor.finish_prepare(any_solo, compensation);
+    }
+    let active: [bool; MAX_CHANNELS] = std::array::from_fn(|i| {
+        state
+            .tracks
+            .get(i)
+            .is_some_and(|track| track.active.load(Relaxed))
+    });
+    let mut inputs: [Option<Buffer>; MAX_CHANNELS] = std::array::from_fn(|i| {
+        let port = state.tracks.get(i)?.input;
+        // SAFETY: Each DSP port belongs to this filter and is dequeued once per cycle.
+        unsafe { Buffer::dequeue(port) }
+    });
+    let mut outputs: [Option<Buffer>; MAX_CHANNELS] = std::array::from_fn(|i| {
+        let port = state.tracks.get(i)?.output;
+        // SAFETY: Each DSP port belongs to this filter and is dequeued once per cycle.
+        unsafe { Buffer::dequeue(port) }
+    });
+    let mut buses = state.buses.map(|stereo| {
+        stereo.map(|port| {
+            // SAFETY: Every optional stereo port belongs to this filter.
+            unsafe { Buffer::dequeue(port?) }
+        })
+    });
+    let input = inputs
+        .each_mut()
+        .map(|buffer| buffer.as_mut().and_then(|buffer| buffer.input(frames)));
+    let output = outputs
+        .each_mut()
+        .map(|buffer| buffer.as_mut().and_then(|buffer| buffer.output(frames)));
+    let bus_output = buses.each_mut().map(|pair| {
+        pair.each_mut()
+            .map(|buffer| buffer.as_mut().and_then(|buffer| buffer.output(frames)))
+    });
+    let tap = state.mix.begin(&state.shared, rate);
+    for index in 0..frames {
+        let mut mix = MixFrame::default();
+        for (i, track) in state.tracks.iter_mut().enumerate() {
+            let sample = if active[i] {
+                input[i].as_ref().map_or(0., |buffer| buffer.read(index))
+            } else {
+                0.
+            };
+            let processed = track.processor.apply(sample);
+            let sample = if active[i] { processed } else { 0. };
+            if let Some(buffer) = &output[i] {
+                buffer.write(index, sample);
+            }
+            track.meter.push(sample);
+            mix.add_strip(
+                tap,
+                track.controls.id,
+                sample,
+                track.processor.sends(sample),
+            );
+        }
+        let mixed = state.mix.render_frame(&state.shared, tap, mix);
+        for (ports, stereo) in bus_output.iter().zip(mixed) {
+            for (port, sample) in ports.iter().zip(stereo) {
+                if let Some(port) = port {
+                    port.write(index, sample);
+                }
+            }
+        }
     }
     for track in &mut state.tracks {
         track
-            .processor
-            .prepare(&track.controls, rate.unwrap_or(SAMPLE_RATE));
-        // SAFETY: These DSP ports belong to this filter and are valid through the callback.
-        let mut input = unsafe { Buffer::dequeue(track.input) };
-        let mut output = unsafe { Buffer::dequeue(track.output) };
-        let active = track.active.load(Relaxed);
-        let input = input
-            .as_mut()
-            .and_then(|buffer| buffer.input(frames))
-            .filter(|_| active);
-        let output = output.as_mut().and_then(|buffer| buffer.output(frames));
-        let mut meter = Meter::default();
-        for frame in 0..frames {
-            let sample = input.as_ref().map_or(0.0, |buffer| buffer.read(frame));
-            let processed = track.processor.apply(sample);
-            let sample = if active { processed } else { 0. };
-            if let Some(buffer) = &output {
-                buffer.write(frame, sample);
-            }
-            meter.push(sample);
-        }
-        track.controls.publish_levels(meter.levels(frames));
+            .controls
+            .publish_levels(std::mem::take(&mut track.meter).levels(frames));
+    }
+    state.mix.finish(&state.shared, frames);
+    // SPA_IO_CLOCK_FLAG_XRUN_RECOVER (bit 1) reports a graph recovery in this cycle.
+    let recovering = clock.flags & (1 << 1) != 0;
+    if recovering && (!state.recovering || state.driver != Some(clock.id)) {
+        state.xruns = state.xruns.saturating_add(1);
+    }
+    state.recovering = recovering;
+    state.driver = Some(clock.id);
+    if let Some(rate) = reported_rate {
+        state.shared.publish_timing(Timing {
+            rate,
+            quantum: frames as u32,
+            dsp_frames: max_latency,
+            graph_delay: Some(clock.delay),
+            xruns: Some(state.xruns),
+        });
     }
 }
 

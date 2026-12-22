@@ -5,9 +5,12 @@ use eframe::egui::{
 };
 
 use crate::{
-    audio::{ChannelAudio, Engine, SAMPLE_RATE},
-    dsp::rack::Effect,
-    mixer::{ChannelConfig, MAX_CHANNELS, Signal},
+    audio::{ChannelAudio, Engine, MixerAudio, SAMPLE_RATE},
+    dsp::{
+        rack::Effect,
+        spectrum::{Analyzer, channel_tap},
+    },
+    mixer::{BUS_NAMES, ChannelConfig, MAX_CHANNELS, MixerSettings, Signal},
     presets,
     ui::{self, ChannelAction, InputOptions},
 };
@@ -40,19 +43,40 @@ pub struct MixerApp {
     reveal_channel: Option<u64>,
     effects_channel: Option<u64>,
     selected_effect: Effect,
+    audio: Arc<MixerAudio>,
+    mixer_settings: MixerSettings,
+    routing_open: bool,
+    spectrum_open: bool,
+    spectrum_tap: u64,
+    spectrum_analyzer: Option<Analyzer>,
+    #[cfg(target_os = "linux")]
+    monitor_bus: usize,
+    #[cfg(target_os = "linux")]
+    monitor_sink: Option<String>,
     preset_path: Option<PathBuf>,
     notice: Option<(String, bool)>,
 }
 
 impl MixerApp {
     pub fn new() -> io::Result<Self> {
+        let audio = Arc::new(MixerAudio::default());
         let mut app = Self {
-            backend: Backend::Demo(Engine::start()?),
+            backend: Backend::Demo(Engine::start(Arc::clone(&audio))?),
             channels: Vec::new(),
             next_id: 1,
             reveal_channel: None,
             effects_channel: None,
             selected_effect: Effect::HighPass,
+            audio,
+            mixer_settings: MixerSettings::default(),
+            routing_open: false,
+            spectrum_open: false,
+            spectrum_tap: 0,
+            spectrum_analyzer: None,
+            #[cfg(target_os = "linux")]
+            monitor_bus: 0,
+            #[cfg(target_os = "linux")]
+            monitor_sink: None,
             preset_path: presets::default_path(),
             notice: None,
         };
@@ -64,7 +88,11 @@ impl MixerApp {
             ]
         };
         let configs = match app.preset_path.as_deref().map(presets::load) {
-            Some(Ok(configs)) => configs,
+            Some(Ok(preset)) => {
+                app.mixer_settings = preset.mixer;
+                app.audio.set_controls(preset.mixer);
+                preset.channels
+            }
             Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => defaults(),
             Some(Err(error)) => {
                 app.notice = Some((format!("Could not load preset: {error}"), true));
@@ -79,7 +107,7 @@ impl MixerApp {
     fn push_channel(&mut self, config: ChannelConfig) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let audio = Arc::new(ChannelAudio::default());
+        let audio = Arc::new(ChannelAudio::new(id));
         audio.set_controls(&config);
         audio.set_rack(&config.rack);
         self.channels.push(Channel { id, config, audio });
@@ -95,16 +123,32 @@ impl MixerApp {
                     .collect(),
             ),
             #[cfg(target_os = "linux")]
-            Backend::PipeWire(engine) => engine.set_channels(
-                self.channels
-                    .iter()
-                    .map(|channel| pipewire::Route {
-                        channel_id: channel.id,
-                        input: channel.config.input.clone(),
-                        audio: Arc::clone(&channel.audio),
-                    })
-                    .collect(),
-            ),
+            Backend::PipeWire(engine) => {
+                let monitor = self
+                    .monitor_sink
+                    .clone()
+                    .map(|sink| pipewire::MonitorTarget {
+                        bus: self.monitor_bus,
+                        sink,
+                    });
+                let buses = std::array::from_fn(|bus| {
+                    self.channels.iter().any(|strip| strip.config.sends[bus])
+                        || monitor.as_ref().is_some_and(|target| target.bus == bus)
+                });
+                engine.configure(pipewire::Configuration {
+                    routes: self
+                        .channels
+                        .iter()
+                        .map(|channel| pipewire::Route {
+                            channel_id: channel.id,
+                            input: channel.config.input.clone(),
+                            audio: Arc::clone(&channel.audio),
+                        })
+                        .collect(),
+                    buses,
+                    monitor,
+                });
+            }
         }
     }
 
@@ -113,14 +157,19 @@ impl MixerApp {
         if self.backend.is_demo() == demo {
             return;
         }
+        let audio = Arc::new(MixerAudio::default());
+        audio.set_controls(self.mixer_settings);
         let backend = if demo {
-            Engine::start().map(Backend::Demo)
+            Engine::start(Arc::clone(&audio)).map(Backend::Demo)
         } else {
-            pipewire::Engine::start().map(Backend::PipeWire)
+            pipewire::Engine::start(Arc::clone(&audio)).map(Backend::PipeWire)
         };
         match backend {
             Ok(backend) => {
                 self.backend = backend;
+                self.audio = audio;
+                self.spectrum_analyzer = None;
+                self.monitor_sink = None;
                 for channel in &self.channels {
                     channel.audio.publish_levels(Default::default());
                 }
@@ -155,27 +204,50 @@ impl MixerApp {
                 );
             });
         });
-        #[cfg(target_os = "linux")]
         ui.horizontal(|ui| {
-            let mut use_demo = demo;
-            ui.selectable_value(&mut use_demo, true, "Demo");
-            ui.selectable_value(&mut use_demo, false, "PipeWire");
-            self.switch_backend(use_demo);
-            if let Backend::PipeWire(engine) = &self.backend {
-                let snapshot = engine.snapshot();
-                let color = if snapshot.connected {
-                    ui::MUTED_TEXT
-                } else {
-                    ui::WARNING
-                };
-                ui.add(egui::Label::new(RichText::new(&snapshot.message).color(color)).truncate())
-                    .on_hover_text(&snapshot.message);
-            } else {
-                ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        Button::selectable(self.spectrum_open, "Spectrum")
+                            .frame_when_inactive(true),
+                    )
+                    .clicked()
+                {
+                    self.spectrum_open = !self.spectrum_open;
+                }
+                if ui
+                    .add(Button::selectable(self.routing_open, "Routing").frame_when_inactive(true))
+                    .clicked()
+                {
+                    self.routing_open = !self.routing_open;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let mut use_demo = demo;
+                        ui.selectable_value(&mut use_demo, true, "Demo");
+                        ui.selectable_value(&mut use_demo, false, "PipeWire");
+                        self.switch_backend(use_demo);
+                        if let Backend::PipeWire(engine) = &self.backend {
+                            let snapshot = engine.snapshot();
+                            let color = if snapshot.connected {
+                                ui::MUTED_TEXT
+                            } else {
+                                ui::WARNING
+                            };
+                            ui.add(
+                                egui::Label::new(RichText::new(&snapshot.message).color(color))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&snapshot.message);
+                        }
+                    }
+                    if self.backend.is_demo() {
+                        ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
+                    }
+                });
+            });
         });
-        #[cfg(not(target_os = "linux"))]
-        ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             let add = Button::new(RichText::new("+ Add channel").color(ui::ACCENT))
@@ -227,15 +299,18 @@ impl MixerApp {
                             .iter()
                             .map(|channel| channel.config.clone())
                             .collect();
-                        self.notice = Some(match presets::save(path, &configs) {
-                            Ok(()) => ("Preset saved".into(), false),
-                            Err(error) => (format!("Could not save preset: {error}"), true),
-                        });
+                        self.notice =
+                            Some(match presets::save(path, &configs, self.mixer_settings) {
+                                Ok(()) => ("Preset saved".into(), false),
+                                Err(error) => (format!("Could not save preset: {error}"), true),
+                            });
                     }
                     if load {
                         match presets::load(path) {
-                            Ok(configs) => {
-                                self.replace_channels(configs);
+                            Ok(preset) => {
+                                self.mixer_settings = preset.mixer;
+                                self.audio.set_controls(preset.mixer);
+                                self.replace_channels(preset.channels);
                                 self.reveal_channel =
                                     self.channels.first().map(|channel| channel.id);
                                 self.notice = Some(("Preset loaded".into(), false));
@@ -365,34 +440,138 @@ impl MixerApp {
         }
     }
 
-    fn backend_status(&self, ui: &mut Ui) {
-        match &self.backend {
-            Backend::Demo(_) => {
-                ui.label(RichText::new(format!("{} kHz", SAMPLE_RATE / 1000)).monospace());
-            }
-            #[cfg(target_os = "linux")]
-            Backend::PipeWire(engine) => {
-                let snapshot = engine.snapshot();
-                ui.label(
-                    snapshot
-                        .rate
-                        .map_or_else(|| "Rate unavailable".into(), |rate| format!("{rate} Hz")),
-                );
+    fn routing(&mut self, ctx: &egui::Context) {
+        if !self.routing_open {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let snapshot = match &self.backend {
+            Backend::Demo(_) => None,
+            Backend::PipeWire(engine) => Some(engine.snapshot()),
+        };
+        let demo = self.backend.is_demo();
+        let old_settings = self.mixer_settings;
+        let mut publish = false;
+        egui::Window::new("Routing")
+            .default_width(650.)
+            .open(&mut self.routing_open)
+            .show(ctx, |ui| {
+                ui::routing::bus_controls(ui, &mut self.mixer_settings, &self.audio);
+                #[cfg(target_os = "linux")]
+                if let Some(snapshot) = &snapshot {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "{} devices · {} inputs",
+                            snapshot.devices,
+                            snapshot.inputs.len()
+                        ));
+                        ui.label(
+                            snapshot
+                                .source_channels
+                                .map_or("Virtual source unavailable".into(), |count| {
+                                    format!("Linux Studio Mixer · {count} outputs")
+                                }),
+                        );
+                    });
+                    publish |= ui::routing::monitor(
+                        ui,
+                        &mut self.monitor_bus,
+                        &mut self.monitor_sink,
+                        &snapshot.sinks,
+                        &snapshot.monitor,
+                    );
+                }
                 ui.separator();
-                ui.label(format!(
-                    "{} devices / {} inputs",
-                    snapshot.devices,
-                    snapshot.inputs.len()
-                ));
-                ui.separator();
-                ui.label(snapshot.source_channels.map_or_else(
-                    || "Virtual source unavailable".into(),
-                    |channels| format!("Linux Studio Mixer · {channels} out"),
-                ))
-                .on_hover_text(
-                    "Select Linux Studio Mixer as the input in another PipeWire application",
-                );
+                ScrollArea::both().max_height(390.).show(ui, |ui| {
+                    egui::Grid::new("routing_matrix")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for label in ["Input", "Channel", "Direct", "Bus A", "Bus B", "Bus pan"]
+                            {
+                                ui.label(RichText::new(label).strong());
+                            }
+                            ui.end_row();
+                            for (index, channel) in self.channels.iter_mut().enumerate() {
+                                let config = &mut channel.config;
+                                let source = if demo {
+                                    config.signal.label().into()
+                                } else {
+                                    config.input.as_ref().map_or("Unassigned".into(), |key| {
+                                        format!("{} / {}", key.node, key.port)
+                                    })
+                                };
+                                let sends = config.sends;
+                                let pan = config.pan;
+                                ui::routing::route_row(ui, config, &source, index);
+                                if config.sends != sends || config.pan != pan {
+                                    channel.audio.set_controls(config);
+                                    publish |= config.sends != sends;
+                                }
+                            }
+                        });
+                });
+            });
+        if old_settings != self.mixer_settings {
+            self.audio.set_controls(self.mixer_settings);
+        }
+        if publish {
+            self.publish_channels();
+        }
+    }
+
+    fn spectrum(&mut self, ctx: &egui::Context) {
+        if !self.spectrum_open {
+            if self.spectrum_analyzer.take().is_some() {
+                self.audio.spectrum.select(0);
             }
+            return;
+        }
+        let choices: Vec<(u64, String)> = self
+            .channels
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                (
+                    channel_tap(channel.id),
+                    format!("CH {:02} · {}", index + 1, channel.config.name),
+                )
+            })
+            .chain(
+                BUS_NAMES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| (index as u64 + 1, name.into())),
+            )
+            .collect();
+        if !choices.iter().any(|(key, _)| *key == self.spectrum_tap) {
+            self.spectrum_tap = choices[0].0;
+        }
+        let analyzer = self.spectrum_analyzer.get_or_insert_with(Analyzer::new);
+        egui::Window::new("Spectrum")
+            .default_width(520.)
+            .open(&mut self.spectrum_open)
+            .show(ctx, |ui| {
+                let label = choices
+                    .iter()
+                    .find(|(key, _)| *key == self.spectrum_tap)
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or_default();
+                egui::ComboBox::from_id_salt("spectrum_source")
+                    .width(200.)
+                    .truncate()
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (key, label) in &choices {
+                            ui.selectable_value(&mut self.spectrum_tap, *key, label);
+                        }
+                    });
+                self.audio.spectrum.select(self.spectrum_tap);
+                ui::routing::spectrum_view(ui, analyzer, &self.audio.spectrum, self.spectrum_tap);
+            });
+        if !self.spectrum_open {
+            self.audio.spectrum.select(0);
+            self.spectrum_analyzer = None;
         }
     }
 }
@@ -407,8 +586,8 @@ impl eframe::App for MixerApp {
             .resizable(false)
             .frame(Frame::new().fill(ui::SURFACE).inner_margin(12))
             .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    self.backend_status(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui::routing::timing_labels(ui, self.audio.timing(), self.backend.is_demo());
                     ui.separator();
                     ui.label(format!("{} channels", self.channels.len()));
                     if let Some((message, is_error)) = &self.notice {
@@ -423,8 +602,39 @@ impl eframe::App for MixerApp {
             .frame(Frame::new().fill(ui::BACKGROUND).inner_margin(16))
             .show_inside(ui, |ui| self.mixer(ui));
         self.effects(ui.ctx());
+        self.routing(ui.ctx());
+        self.spectrum(ui.ctx());
         if !self.channels.is_empty() || !self.backend.is_demo() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_leaves_room_for_mixer_channels() {
+        let ctx = egui::Context::default();
+        let mut app = MixerApp::new().unwrap();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(880., 610.),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            let panel = Panel::top("test_toolbar")
+                .resizable(false)
+                .frame(Frame::new().inner_margin(16))
+                .show_inside(ui, |ui| app.header(ui));
+            assert!(
+                panel.response.rect.height() < 170.,
+                "{:?}",
+                panel.response.rect
+            );
+        });
     }
 }

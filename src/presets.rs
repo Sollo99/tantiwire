@@ -11,24 +11,33 @@ use tempfile::NamedTempFile;
 use crate::{
     dsp::rack::Effect,
     mixer::{
-        ChannelConfig, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH, MAX_PORT_NAME_BYTES,
-        MIN_GAIN_DB, PortKey, Signal,
+        ChannelConfig, MAX_BUS_GAIN_DB, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH,
+        MAX_PORT_NAME_BYTES, MIN_BUS_GAIN_DB, MIN_GAIN_DB, MixerSettings, PortKey, Signal,
     },
 };
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const MAX_PRESET_BYTES: u64 = 512 * 1024;
 
 #[derive(Deserialize)]
 struct Preset {
     version: u32,
-    channels: Vec<ChannelConfig>,
+    #[serde(flatten)]
+    state: MixerPreset,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MixerPreset {
+    pub channels: Vec<ChannelConfig>,
+    #[serde(default)]
+    pub mixer: MixerSettings,
 }
 
 #[derive(Serialize)]
 struct PresetRef<'a> {
     version: u32,
     channels: &'a [ChannelConfig],
+    mixer: MixerSettings,
 }
 
 pub fn default_path() -> Option<PathBuf> {
@@ -70,7 +79,7 @@ pub fn drum_inputs() -> Vec<ChannelConfig> {
     channels
 }
 
-pub fn load(path: &Path) -> io::Result<Vec<ChannelConfig>> {
+pub fn load(path: &Path) -> io::Result<MixerPreset> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_PRESET_BYTES + 1)
@@ -85,12 +94,12 @@ pub fn load(path: &Path) -> io::Result<Vec<ChannelConfig>> {
             preset.version
         )));
     }
-    validate(&preset.channels)?;
-    Ok(preset.channels)
+    validate(&preset.state.channels, preset.state.mixer)?;
+    Ok(preset.state)
 }
 
-pub fn save(path: &Path, channels: &[ChannelConfig]) -> io::Result<()> {
-    validate(channels)?;
+pub fn save(path: &Path, channels: &[ChannelConfig], mixer: MixerSettings) -> io::Result<()> {
+    validate(channels, mixer)?;
     let directory = path
         .parent()
         .ok_or_else(|| invalid("Missing preset directory"))?;
@@ -99,6 +108,7 @@ pub fn save(path: &Path, channels: &[ChannelConfig]) -> io::Result<()> {
     let preset = PresetRef {
         version: SCHEMA_VERSION,
         channels,
+        mixer,
     };
     serde_json::to_writer_pretty(&mut temporary, &preset).map_err(io::Error::other)?;
     temporary.write_all(b"\n")?;
@@ -107,13 +117,23 @@ pub fn save(path: &Path, channels: &[ChannelConfig]) -> io::Result<()> {
     Ok(())
 }
 
-fn validate(channels: &[ChannelConfig]) -> io::Result<()> {
+fn validate(channels: &[ChannelConfig], mixer: MixerSettings) -> io::Result<()> {
     if channels.len() > MAX_CHANNELS {
         return Err(invalid(format!(
             "A preset can contain up to {MAX_CHANNELS} channels"
         )));
     }
+    if mixer
+        .bus_gain_db
+        .iter()
+        .any(|gain| !(MIN_BUS_GAIN_DB..=MAX_BUS_GAIN_DB).contains(gain))
+    {
+        return Err(invalid("Invalid bus gain"));
+    }
     for channel in channels {
+        if !(-1.0..=1.0).contains(&channel.pan) {
+            return Err(invalid("Invalid pan"));
+        }
         if !channel.rack.valid() {
             return Err(invalid("Invalid effect settings or rack order"));
         }
@@ -154,9 +174,13 @@ mod tests {
             ChannelConfig::new("Left", Signal::Sine440),
             ChannelConfig::new("Ruído", Signal::WhiteNoise),
         ];
-        save(&path, &channels).unwrap();
+        save(&path, &channels, MixerSettings::default()).unwrap();
         channels[1].gain_db = -12.5;
         channels[1].muted = true;
+        channels[1].solo = true;
+        channels[1].invert_polarity = true;
+        channels[1].sends = [true, false];
+        channels[1].pan = -0.4;
         channels[1].input = Some(PortKey {
             node: "alsa_input.usb-interface".into(),
             port: "capture_FR".into(),
@@ -165,10 +189,16 @@ mod tests {
         channels[1].rack.stage_mut(Effect::Bell).values[1] = 6.;
         channels[1].rack.order.swap(2, 3);
         channels.swap(0, 1);
-        save(&path, &channels).unwrap();
-        assert_eq!(load(&path).unwrap(), channels);
-        assert!(save(&path, &vec![channels[0].clone(); MAX_CHANNELS + 1]).is_err());
-        assert_eq!(load(&path).unwrap(), channels);
+        let mixer = MixerSettings {
+            align_latency: false,
+            bus_gain_db: [-6., -15.],
+        };
+        save(&path, &channels, mixer).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.channels, channels);
+        assert_eq!(loaded.mixer, mixer);
+        assert!(save(&path, &vec![channels[0].clone(); MAX_CHANNELS + 1], mixer).is_err());
+        assert_eq!(load(&path).unwrap().channels, channels);
     }
 
     #[test]
@@ -177,7 +207,8 @@ mod tests {
         let path = directory.path().join("mixer.json");
         for contents in [
             "{",
-            r#"{"version":4,"channels":[]}"#,
+            r#"{"version":5,"channels":[]}"#,
+            r#"{"version":4,"channels":[],"mixer":{"bus_gain_db":[-12,18]}}"#,
             r#"{"version":1,"channels":[{"name":"Tone","signal":"sine440","gain_db":19,"muted":false}]}"#,
         ] {
             fs::write(&path, contents).unwrap();
@@ -190,7 +221,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mixer.json");
         fs::write(&path, r#"{"version":2,"channels":[{"name":"Tone","signal":"sine440","gain_db":0,"muted":false,"input":{"node":"usb","port":"capture_FL"}}]}"#).unwrap();
-        let channels = load(&path).unwrap();
+        let preset = load(&path).unwrap();
+        assert_eq!(preset.mixer, MixerSettings::default());
+        let channels = preset.channels;
         assert_eq!(channels[0].input.as_ref().unwrap().port, "capture_FL");
         assert_eq!(channels[0].rack.enabled_count(), 0);
     }
@@ -198,7 +231,7 @@ mod tests {
     #[test]
     fn drum_preset_only_processes_the_kick_and_rejects_invalid_orders() {
         let mut channels = drum_inputs();
-        assert!(validate(&channels).is_ok());
+        assert!(validate(&channels, MixerSettings::default()).is_ok());
         assert_eq!(
             channels
                 .iter()
@@ -208,7 +241,7 @@ mod tests {
         );
         assert_eq!(channels[2].signal, Signal::Kick);
         channels[2].rack.order[0] = Effect::Limiter;
-        assert!(validate(&channels).is_err());
+        assert!(validate(&channels, MixerSettings::default()).is_err());
     }
 
     #[test]
@@ -221,7 +254,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load(&path).unwrap(),
+            load(&path).unwrap().channels,
             [ChannelConfig::new("Tone", Signal::Sine440)]
         );
     }

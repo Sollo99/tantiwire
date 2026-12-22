@@ -24,11 +24,14 @@ use pipewire::{
     proxy::{ProxyListener, ProxyT},
 };
 
-use crate::{audio::ChannelAudio, mixer::PortKey};
-use filter::{Filter, input_name};
+use crate::{
+    audio::{ChannelAudio, MixerAudio},
+    mixer::{BUS_COUNT, PortKey},
+};
+use filter::{BUS_PORT_NAMES, Filter, input_name};
 use graph::{Graph, SOURCE_NODE_PREFIX, resolve};
 
-pub use graph::InputPort;
+pub use graph::{InputPort, StereoSink};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -38,6 +41,19 @@ pub struct Route {
     pub channel_id: u64,
     pub input: Option<PortKey>,
     pub audio: Arc<ChannelAudio>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct MonitorTarget {
+    pub bus: usize,
+    pub sink: String,
+}
+
+#[derive(Default)]
+pub struct Configuration {
+    pub routes: Vec<Route>,
+    pub buses: [bool; BUS_COUNT],
+    pub monitor: Option<MonitorTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +74,8 @@ pub struct Snapshot {
     pub devices: usize,
     pub inputs: Vec<InputPort>,
     pub routes: HashMap<u64, RouteState>,
+    pub sinks: Vec<StereoSink>,
+    pub monitor: RouteState,
 }
 
 impl Default for Snapshot {
@@ -70,6 +88,8 @@ impl Default for Snapshot {
             devices: 0,
             inputs: Vec::new(),
             routes: HashMap::new(),
+            sinks: Vec::new(),
+            monitor: RouteState::Off,
         }
     }
 }
@@ -77,8 +97,9 @@ impl Default for Snapshot {
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    requested: Mutex<Option<Vec<Route>>>,
+    requested: Mutex<Option<Configuration>>,
     snapshot: Mutex<Arc<Snapshot>>,
+    mix: Arc<MixerAudio>,
 }
 
 pub struct Engine {
@@ -87,8 +108,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start() -> io::Result<Self> {
-        let shared = Arc::new(Shared::default());
+    pub fn start(mix: Arc<MixerAudio>) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            requested: Mutex::new(None),
+            snapshot: Mutex::new(Arc::new(Snapshot::default())),
+            mix,
+        });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("pipewire-control".into())
@@ -99,8 +125,8 @@ impl Engine {
         })
     }
 
-    pub fn set_channels(&self, routes: Vec<Route>) {
-        *self.shared.requested.lock().expect("PipeWire routes lock") = Some(routes);
+    pub fn configure(&self, configuration: Configuration) {
+        *self.shared.requested.lock().expect("PipeWire routes lock") = Some(configuration);
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
@@ -135,10 +161,11 @@ fn publish(shared: &Shared, next: Snapshot) {
 fn run(shared: &Shared) {
     PIPEWIRE_INIT.call_once(pw::init);
     let name = format!("{SOURCE_NODE_PREFIX}{}", std::process::id());
-    let mut desired = Vec::new();
+    let mut desired = Configuration::default();
     while !shared.stop.load(Relaxed) {
         let result = session(shared, &mut desired, &name);
-        for route in &desired {
+        shared.mix.clear();
+        for route in &desired.routes {
             route.audio.publish_levels(Default::default());
         }
         if let Err(message) = result {
@@ -156,7 +183,7 @@ fn run(shared: &Shared) {
     }
 }
 
-fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), String> {
+fn session(shared: &Shared, desired: &mut Configuration, name: &str) -> Result<(), String> {
     let main_loop = MainLoopBox::new(None)
         .map_err(|error| format!("Could not create PipeWire loop: {error}"))?;
     let loop_ = main_loop.loop_();
@@ -204,8 +231,10 @@ fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), 
         .register();
     let handshake = Instant::now();
     let mut current_tracks = Vec::new();
+    let mut current_buses = [false; BUS_COUNT];
     let mut filter = None;
     let mut links = HashMap::new();
+    let mut monitor_links = [None, None];
     let mut filter_error = None;
     let mut try_filter_at = Instant::now();
 
@@ -237,32 +266,53 @@ fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), 
             continue;
         }
 
-        let track_ids: Vec<_> = desired.iter().map(|route| route.channel_id).collect();
-        if track_ids != current_tracks {
+        if !desired
+            .routes
+            .iter()
+            .map(|route| route.channel_id)
+            .eq(current_tracks.iter().copied())
+            || desired.buses != current_buses
+        {
+            monitor_links = [None, None];
             links.clear();
             filter = None;
+            shared.mix.clear();
             filter_error = None;
             try_filter_at = Instant::now();
-            current_tracks = track_ids;
-            for route in desired.iter() {
+            current_tracks = desired
+                .routes
+                .iter()
+                .map(|route| route.channel_id)
+                .collect();
+            current_buses = desired.buses;
+            for route in &desired.routes {
                 route.audio.publish_levels(Default::default());
             }
         }
         if let Some(error) = filter.as_ref().and_then(Filter::error) {
+            monitor_links = [None, None];
             links.clear();
             filter = None;
+            shared.mix.clear();
             filter_error = Some(error);
             try_filter_at = Instant::now() + RETRY_INTERVAL;
-            for route in desired.iter() {
+            for route in &desired.routes {
                 route.audio.publish_levels(Default::default());
             }
         }
-        if filter.is_none() && !desired.is_empty() && Instant::now() >= try_filter_at {
+        if filter.is_none() && !desired.routes.is_empty() && Instant::now() >= try_filter_at {
             let controls: Vec<_> = desired
+                .routes
                 .iter()
                 .map(|route| Arc::clone(&route.audio))
                 .collect();
-            match Filter::new(&core, name, &controls) {
+            match Filter::new(
+                &core,
+                name,
+                &controls,
+                desired.buses,
+                Arc::clone(&shared.mix),
+            ) {
                 Ok(source) => {
                     filter = Some(source);
                     filter_error = None;
@@ -277,8 +327,8 @@ fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), 
         let graph = graph.borrow();
         let inputs = graph.inputs();
         let mut states = HashMap::new();
-        for (index, route) in desired.iter().enumerate() {
-            let source = filter.as_ref().and_then(Filter::node_id);
+        let source = filter.as_ref().and_then(Filter::node_id);
+        for (index, route) in desired.routes.iter().enumerate() {
             let target = source.and_then(|node| {
                 graph
                     .input_port_id(node, &input_name(index))
@@ -293,11 +343,20 @@ fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), 
             }
             states.insert(route.channel_id, status);
         }
-        let source_channels = filter
-            .as_ref()
-            .and_then(Filter::node_id)
-            .filter(|&id| graph.published(id, name, desired.len()))
-            .map(|_| desired.len());
+        let output_count =
+            desired.routes.len() + 2 * desired.buses.iter().filter(|&&enabled| enabled).count();
+        let source_channels = source
+            .filter(|&id| graph.published(id, name, output_count))
+            .map(|_| output_count);
+        let sinks = graph.stereo_sinks();
+        let monitor = monitor_status(
+            &core,
+            &graph,
+            &sinks,
+            source,
+            desired.monitor.as_ref(),
+            &mut monitor_links,
+        );
         publish(
             shared,
             Snapshot {
@@ -307,14 +366,67 @@ fn session(shared: &Shared, desired: &mut Vec<Route>, name: &str) -> Result<(), 
                 ),
                 connected: true,
                 source_channels,
-                rate: filter.as_ref().and_then(Filter::rate),
+                rate: shared.mix.timing().map(|timing| timing.rate),
                 devices: graph.device_count(),
                 inputs,
                 routes: states,
+                sinks,
+                monitor,
             },
         );
     }
     Ok(())
+}
+
+fn monitor_status(
+    core: &Core,
+    graph: &Graph,
+    sinks: &[StereoSink],
+    source: Option<u32>,
+    target: Option<&MonitorTarget>,
+    links: &mut [Option<RouteLink>; 2],
+) -> RouteState {
+    let Some(target) = target else {
+        *links = [None, None];
+        return RouteState::Off;
+    };
+    let mut candidates = sinks.iter().filter(|sink| sink.name == target.sink);
+    let Some(sink) = candidates.next().filter(|_| candidates.next().is_none()) else {
+        *links = [None, None];
+        return RouteState::Missing;
+    };
+    let Some(source) = source else {
+        *links = [None, None];
+        return RouteState::Connecting;
+    };
+    let [left, right] = BUS_PORT_NAMES[target.bus].map(|name| graph.output_port_id(source, name));
+    let (Some(left), Some(right)) = (left, right) else {
+        *links = [None, None];
+        return RouteState::Connecting;
+    };
+    let mut status = RouteState::Linked;
+    for (index, port) in [left, right].into_iter().enumerate() {
+        let endpoints = Endpoints {
+            source: (source, port),
+            target: (sink.node_id, sink.ports[index]),
+        };
+        if !links[index]
+            .as_ref()
+            .is_some_and(|link| link.keep(endpoints))
+        {
+            links[index] = None;
+            links[index] = Some(RouteLink::create(core, endpoints));
+        }
+        if let Some(link) = &links[index] {
+            match &*link.state.borrow() {
+                RouteState::Failed(error) => status = RouteState::Failed(error.clone()),
+                RouteState::Linked => {}
+                _ if !matches!(status, RouteState::Failed(_)) => status = RouteState::Connecting,
+                _ => {}
+            }
+        }
+    }
+    status
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,6 +445,12 @@ struct RouteLink {
 }
 
 impl RouteLink {
+    fn keep(&self, endpoints: Endpoints) -> bool {
+        self.endpoints == endpoints
+            && !(matches!(*self.state.borrow(), RouteState::Failed(_))
+                && self.created.elapsed() >= RETRY_INTERVAL)
+    }
+
     fn create(core: &Core, endpoints: Endpoints) -> Self {
         let props = pw::properties::properties! {
             "link.output.node" => endpoints.source.0.to_string(),
@@ -423,13 +541,8 @@ fn reconcile(
         source: (input.node_id, input.port_id),
         target,
     };
-    if let Some(link) = links.get(&id) {
-        let state = link.state.borrow();
-        let retry =
-            matches!(*state, RouteState::Failed(_)) && link.created.elapsed() >= RETRY_INTERVAL;
-        if link.endpoints == endpoints && !retry {
-            return state.clone();
-        }
+    if let Some(link) = links.get(&id).filter(|link| link.keep(endpoints)) {
+        return link.state.borrow().clone();
     }
     // Drop the previous non-lingering link before requesting another one for this input.
     links.remove(&id);

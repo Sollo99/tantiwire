@@ -1,4 +1,5 @@
 pub mod rack;
+pub mod spectrum;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Levels {
@@ -92,6 +93,16 @@ impl Gain {
     }
 
     pub fn apply(&mut self, sample: f32) -> f32 {
+        let gain = self.next_gain();
+        let output = if sample.is_normal() {
+            sample * gain
+        } else {
+            0.0
+        };
+        if output.is_normal() { output } else { 0.0 }
+    }
+
+    pub fn next_gain(&mut self) -> f32 {
         if self.remaining > 0 {
             self.remaining -= 1;
             self.current = if self.remaining == 0 {
@@ -100,12 +111,11 @@ impl Gain {
                 self.current + self.step
             };
         }
-        let output = if sample.is_normal() {
-            sample * self.current
-        } else {
-            0.0
-        };
-        if output.is_normal() { output } else { 0.0 }
+        self.current
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.current == 0. && self.remaining == 0
     }
 }
 
