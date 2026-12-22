@@ -1,59 +1,69 @@
 # Linux Studio Mixer
 
-Linux Studio Mixer is a native desktop mixer for Linux. It combines selected PipeWire capture ports into a virtual multichannel source. The offline demo generates and processes audio in memory and runs without an audio server or physical devices.
+A native Linux desktop mixer that combines audio from multiple PipeWire capture devices into one virtual multichannel source. Each input has its own effects chain and can feed two stereo buses.
 
-## Build and run
+**v0.4.0** · Linux with PipeWire · Offline demo on Linux and Windows
 
-Install Rust stable 1.92 or newer. A Linux build needs a C toolchain, pkg-config, libclang, and the PipeWire and SPA development headers. Use a Wayland or X11 desktop with working OpenGL drivers. A PipeWire session with a session manager such as WirePlumber makes the system capture devices available. On Windows, use the Rust MSVC toolchain and the Visual Studio C++ build tools to build the demo.
+## Contents
+
+- [Quick start](#quick-start)
+- [Features](#features)
+- [PipeWire setup](#pipewire-setup)
+- [Presets](#presets)
+- [Development](#development)
+- [Documentation](#documentation)
+
+## Quick start
+
+Install Rust stable **1.92 or newer** and the build dependencies for your platform.
+
+| Platform | Requirements |
+| --- | --- |
+| Linux | C toolchain, `pkg-config`, `libclang`, and PipeWire and SPA development headers. Use a Wayland or X11 desktop with OpenGL. For native capture, run a PipeWire session with a session manager such as WirePlumber. |
+| Windows | Rust MSVC toolchain and Visual Studio C++ Build Tools. Supports Demo mode. |
+
+Run from the repository root.
 
 ```sh
 cargo run --locked
 ```
 
-## PipeWire mode
+The app opens in **Demo** mode. Select a 440 Hz tone, 110 Hz tone, white noise, or a synthetic kick on any strip. The demo processes signals at 48 kHz and updates the meters and spectrum without playing audio or requiring an audio server or devices.
 
-1. Select **PipeWire** in the mixer toolbar on Linux.
-2. Select a capture port for each channel. The entries include the source name and individual port, so the left and right inputs of a stereo interface can feed separate mixer channels.
-3. Select **Linux Studio Mixer** as the input in a PipeWire-compatible application. The mixer channel order defines the virtual source channel order. Use a multichannel client to access all the outputs.
-4. Use **Save preset** to keep the input assignments. A missing input produces silence and reconnects when its saved node and port names return.
+## Features
 
-The direct outputs use mono, stereo, and left/right/center layouts for one, two, and three strips respectively. Larger configurations use numbered AUX channels. Buses add stereo AUX port pairs after the direct outputs. Changing the strip order, channel count, or set of published buses recreates the virtual node and briefly interrupts external clients. Changing an input assignment replaces its route on the existing node. Switching to **Demo** or closing the mixer removes its virtual source and links.
+| Area | What you can do |
+| --- | --- |
+| Channel strips | Add, rename, reorder, and remove up to 32 strips. Adjust gain, mute, solo, and polarity. Check peak and RMS levels in dBFS. |
+| Effects | Open **Effects** to configure high-pass and low-pass filters at 12 or 24 dB/octave, parametric EQ, gate, compressor, and a post-fader lookahead limiter. Drag filter points in the response graph or bypass the rack. |
+| Routing and monitoring | Use **Routing** to set sends and pan for buses A and B, adjust bus gains, or monitor a bus through a stereo PipeWire output. |
+| Spectrum and latency | Open **Spectrum** for a 2048-point FFT of a strip or bus. **Align channel latency** compensates for differences in DSP delay. In PipeWire mode, the status bar shows sample rate, quantum, DSP delay, driver delay, and observed XRUN recoveries. |
 
-The status bar displays the rate, quantum, longest configured DSP delay, PipeWire driver delay, and XRUN recovery transitions observed by the mixer. The driver delay is separate from the end-to-end monitoring delay. PipeWire manages hardware resampling and graph scheduling. Long-duration alignment across different USB clocks still needs physical testing.
+## PipeWire setup
 
-## Demo mode
+1. On Linux, select **PipeWire** in the toolbar.
+2. Choose a capture port on each strip. The two ports of a stereo interface can feed separate strips.
+3. In a PipeWire-compatible app, select **Linux Studio Mixer** as the input. Use a multichannel client to access all published channels.
+4. To monitor a bus, open **Routing** and select the bus and a stereo output with FL and FR ports. Monitoring applies to the current mixer session.
 
-The demo opens with a 440 Hz reference tone, a 110 Hz low tone, and white noise. The signal selector also offers a synthetic kick. Add, rename, move, or remove channels from the mixer. Each channel has a vertical gain fader from -60 to +18 dB and a mute button. The demo supports up to 32 channels.
+The virtual source publishes direct outputs in strip order, followed by enabled stereo bus pairs. Reordering strips or changing the number of strips or published buses briefly interrupts external clients while the source is rebuilt. Saved input assignments reconnect when their node and port names return.
 
-The peak and RMS meters display levels after gain and mute in dBFS. A peak at or above 0 dBFS is shown in red. The meters use samples generated at 48 kHz, and gain and mute transitions ramp over 5 ms.
-
-## Channel effects
-
-Open **Effects** on a channel to enable its high-pass or low-pass filter (12 or 24 dB/octave), parametric EQ band, gate, compressor, or lookahead limiter. Select an effect to edit its settings. Use the arrows to reorder the filters and dynamics, or **Bypass rack** to audition the unprocessed channel at its current fader level. Enabled filter points are draggable in the frequency response graph. Drag the parametric point vertically to adjust its gain and use the parameter controls to adjust its Q.
-
-The channel fader feeds the final sample-peak limiter. The limiter reports its added delay in the rack. **Align channel latency** in **Routing** delays the shorter paths to match the longest configured DSP path. Turn it off to keep each path at its own DSP delay.
-
-**Factory presets → Drum Inputs (3 channels)** replaces the mixer with two dry M-Track inputs and a processed Snowball kick input. In Demo mode it uses two tones and a synthetic kick. In PipeWire mode select substitute ports if your system uses different node or port names.
-
-## Routing, monitoring, and spectrum
-
-- **Solo** keeps the selected strips audible on both direct outputs and buses. **Mute** also applies to soloed strips. **Invert** reverses the polarity before the rack.
-- In **Routing**, enable one or both bus sends per strip. Pan sets the stereo balance of those sends. Each bus has a master gain and a peak meter. PipeWire publishes the pairs as `bus_a_left` and `bus_a_right`, or `bus_b_left` and `bus_b_right`.
-- In PipeWire mode, pick a bus and a stereo sink with FL and FR ports to monitor the bus. The mixer links only that pair and leaves the system default device alone. Monitoring starts off and is scoped to the current PipeWire session in the application.
-- **Spectrum** opens a 2048-point Hann-windowed FFT of a processed strip or a bus folded to mono. The display uses the active sample rate. Demo mode provides meters and spectrum without playing audio through a device.
+Native routing and monitoring have been exercised with synthetic PipeWire sources and sinks. Long-running synchronization across physical USB devices and monitoring latency on physical outputs are still awaiting validation. See the [roadmap](ROADMAP.md) for test coverage and pending checks.
 
 ## Presets
 
-**Save preset** stores a versioned JSON preset with the channel settings, PipeWire mappings, effect racks, bus sends, pan, bus gains, and latency alignment. **Load preset** reloads the last saved preset. The mixer loads that file on startup when present and opens in Demo mode. Versions 1 through 3 are supported. Older presets start with sends off, centered pan, and neutral solo and polarity settings. Version 1 and 2 presets also start with effects disabled. Hover over either button to see the full path.
+**Save preset** writes the current strip settings, device mappings, effects, and routing to a JSON file. **Load preset** reloads that file. The app reads it when it starts in Demo mode. Preset versions 1 through 4 are supported.
 
-| Platform | Preset path |
+**Factory presets → Drum Inputs (3 channels)** replaces the current mixer setup with two dry inputs and a processed kick. Demo mode uses synthetic signals. In PipeWire mode, assign ports to match your devices.
+
+| Platform | Preset file |
 | --- | --- |
 | Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/linuxstudiomixer/mixer.json` |
 | Windows | `%APPDATA%\LinuxStudioMixer\config\mixer.json` |
 
 ## Development
 
-Both backends share the channel and bus processors. They read effect settings at a block boundary and use preallocated delay lines and buffers. Send processing is skipped for strips with no sends or send transitions. The audio path publishes FFT input only when the analyzer is selected. FFT planning, transforms, GUI rendering, and preset I/O run outside the audio callback.
+The mixer uses Rust 2024, egui and eframe for the desktop UI, pipewire-rs for native routing, RustFFT for spectrum analysis, and Serde for presets. Demo and PipeWire share the DSP processors. The callback uses preallocated buffers and leaves FFT transforms, UI rendering, and preset I/O to other threads.
 
 ```sh
 cargo fmt --all -- --check
@@ -62,4 +72,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-See the [project specification](PROJECT_SPEC.md) for the long-term design and the [roadmap](ROADMAP.md) for the PipeWire, DSP, and routing milestones.
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Project specification](PROJECT_SPEC.md) | Requirements, architecture, and real-time audio constraints. |
+| [Roadmap](ROADMAP.md) | Implementation milestones and validation status. |
+| [Changelog](CHANGELOG.md) | Changes by version. |
