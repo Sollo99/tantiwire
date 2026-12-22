@@ -1,8 +1,8 @@
-# Linux Studio Mixer
+# TantiWire
 
 A native Linux desktop mixer that combines audio from multiple PipeWire capture devices into one virtual multichannel source. Each input has its own effects chain and can feed two stereo buses.
 
-**v0.4.0** · Linux with PipeWire · Offline demo on Linux and Windows
+**v0.4.1** · Linux with PipeWire · Offline demo on Linux and Windows
 
 ## Contents
 
@@ -43,7 +43,7 @@ The app opens in **Demo** mode. Select a 440 Hz tone, 110 Hz tone, white noise, 
 
 1. On Linux, select **PipeWire** in the toolbar.
 2. Choose a capture port on each strip. The two ports of a stereo interface can feed separate strips.
-3. In a PipeWire-compatible app, select **Linux Studio Mixer** as the input. Use a multichannel client to access all published channels.
+3. In a PipeWire-compatible app, select **TantiWire** as the input. Use a multichannel client to access all published channels.
 4. To monitor a bus, open **Routing** and select the bus and a stereo output with FL and FR ports. Monitoring applies to the current mixer session.
 
 The virtual source publishes direct outputs in strip order, followed by enabled stereo bus pairs. Reordering strips or changing the number of strips or published buses briefly interrupts external clients while the source is rebuilt. Saved input assignments reconnect when their node and port names return.
@@ -58,8 +58,10 @@ Native routing and monitoring have been exercised with synthetic PipeWire source
 
 | Platform | Preset file |
 | --- | --- |
-| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/linuxstudiomixer/mixer.json` |
-| Windows | `%APPDATA%\LinuxStudioMixer\config\mixer.json` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/tantiwire/mixer.json` |
+| Windows | `%APPDATA%\TantiWire\config\mixer.json` |
+
+If the TantiWire preset file is missing, the app also checks the previous preset location. **Save preset** writes to the TantiWire path.
 
 ## Development
 

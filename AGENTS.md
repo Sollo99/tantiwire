@@ -1,6 +1,6 @@
 ## Project
 
-Linux Studio Mixer is an open-source, native Linux audio mixer with real-time DSP, multi-device capture, and virtual audio routing.
+TantiWire is an open-source, native Linux audio mixer with real-time DSP, multi-device capture, and virtual audio routing.
 
 Read `PROJECT_SPEC.md` for requirements and `ROADMAP.md` for development priorities.
 

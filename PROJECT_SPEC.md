@@ -1,8 +1,8 @@
-# Linux Studio Mixer: Project Specification
+# TantiWire Project Specification
 
 ## 1. Overview
 
-Linux Studio Mixer (LSM) is an open-source, native Linux audio mixer designed for multi-device audio capture, real-time digital signal processing, flexible audio routing, and virtual audio devices.
+TantiWire is an open-source, native Linux audio mixer designed for multi-device audio capture, real-time digital signal processing, flexible audio routing, and virtual audio devices.
 
 The long-term goal is to provide a modern alternative to VoiceMeeter on Linux, built around PipeWire.
 
