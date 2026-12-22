@@ -2,13 +2,14 @@
 
 A native Linux desktop mixer that combines audio from multiple PipeWire capture devices into one virtual multichannel source. Each input has its own effects chain and can feed two stereo buses.
 
-**v0.4.1** · Linux with PipeWire · Offline demo on Linux and Windows
+**v0.5.0** · Linux with PipeWire · Offline demo on Linux and Windows
 
 ## Contents
 
 - [Quick start](#quick-start)
 - [Features](#features)
 - [PipeWire setup](#pipewire-setup)
+- [External plugins](#external-plugins)
 - [Presets](#presets)
 - [Development](#development)
 - [Documentation](#documentation)
@@ -50,9 +51,19 @@ The virtual source publishes direct outputs in strip order, followed by enabled 
 
 Native routing and monitoring have been exercised with synthetic PipeWire sources and sinks. Long-running synchronization across physical USB devices and monitoring latency on physical outputs are still awaiting validation. See the [roadmap](ROADMAP.md) for test coverage and pending checks.
 
+## External plugins
+
+In Linux **PipeWire** mode, open **Effects → External plugins** on a channel, then select **Scan installed plugins**. Add a mono LADSPA or LV2 effect, set its controls, and select **Apply plugin changes**. External effects run in the order shown, after the native rack stages and before the fader and limiter. Applying changes briefly interrupts apps linked to TantiWire's virtual source.
+
+LV2 discovery uses Lilv's standard bundle locations and requires the `liblilv-0.so.0` runtime library. LADSPA discovery uses `LADSPA_PATH` when set and common system plugin directories otherwise. The host supports plugins that declare real-time-safe processing and expose one mono audio input and output. TantiWire provides its own parameter controls. Install plugins from sources you trust, since they run in the mixer process.
+
+To use [Neural Amp Modeler LV2](https://github.com/mikeoliphant/neural-amp-modeler-lv2), install its LV2 bundle, add it to the external rack, and enter the absolute path to your `.nam` model. Use the sample rate the model expects. An amp-only capture may also need a cabinet impulse response stage.
+
+Mixer presets keep plugin order, bypass flags, parameter values, and model paths. If a plugin or model is unavailable, the affected stage is skipped and the mixer reports the error. Demo mode preserves these settings. Latency alignment covers the native effects.
+
 ## Presets
 
-**Save preset** writes the current strip settings, device mappings, effects, and routing to a JSON file. **Load preset** reloads that file. The app reads it when it starts in Demo mode. Preset versions 1 through 4 are supported.
+**Save preset** writes the current strip settings, device mappings, effects, and routing to a JSON file. **Load preset** reloads that file. The app reads it when it starts in Demo mode. Preset versions 1 through 5 are supported.
 
 **Factory presets → Drum Inputs (3 channels)** replaces the current mixer setup with two dry inputs and a processed kick. Demo mode uses synthetic signals. In PipeWire mode, assign ports to match your devices.
 

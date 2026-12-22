@@ -49,7 +49,7 @@ The application must remain hardware-independent and support arbitrary compatibl
 
 Dependencies should be introduced only when necessary.
 
-External LADSPA and LV2 plugins may be supported in later versions but must not be required for basic functionality.
+External LADSPA and LV2 plugins are optional. The core mixer works without installed plugins.
 
 ## 4. Target Environment
 
@@ -595,6 +595,8 @@ Users should be able to add, remove, and reorder channels.
 - Parameter reset.
 - Optional A/B comparison in future versions.
 
+Linux PipeWire strips can host real-time-capable mono LADSPA and LV2 effects. The external stage runs after the native filters and dynamics and before the strip fader and limiter. Plugin discovery, instantiation, and model loading run on control threads.
+
 ### Equalizer interface
 
 - Interactive frequency response graph.
@@ -663,6 +665,7 @@ Persist:
 - Mute and solo states.
 - Effect chains.
 - DSP parameters.
+- External plugin IDs, order, enable state, control values, and model paths.
 - Output configuration.
 - GUI preferences.
 
@@ -741,8 +744,6 @@ Physical hardware validation must remain pending until the required devices are 
 
 Potential features beyond the initial scope:
 
-- LADSPA hosting.
-- LV2 hosting.
 - VST3 hosting.
 - CLAP hosting.
 - MIDI controller integration.
