@@ -89,6 +89,7 @@ cargo test --workspace
 
 | Document | Contents |
 | --- | --- |
+| [User guide](guide.md) | Step-by-step instructions for Demo, live inputs, effects, monitoring, plugins, and presets. |
 | [Project specification](PROJECT_SPEC.md) | Requirements, architecture, and real-time audio constraints. |
 | [Roadmap](ROADMAP.md) | Implementation milestones and validation status. |
 | [Changelog](CHANGELOG.md) | Changes by version. |
