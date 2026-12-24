@@ -88,7 +88,7 @@ pub fn editor(
                     });
                     continue;
                 }
-                ui.label(parameter.name);
+                let label = ui.label(parameter.name);
                 let suffix = if parameter.unit.is_empty() || parameter.unit == ":1" {
                     parameter.unit.to_owned()
                 } else {
@@ -99,7 +99,8 @@ pub fn editor(
                         .logarithmic(parameter.unit == "Hz" || parameter.name == "Q")
                         .max_decimals(if parameter.unit == "Hz" { 0 } else { 2 })
                         .suffix(suffix),
-                );
+                )
+                .labelled_by(label.id);
             }
             if *selected == Effect::Limiter {
                 ui.label(
@@ -121,9 +122,11 @@ fn effect_row(
 ) -> Option<isize> {
     ui.push_id(effect as usize, |ui| {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut rack.stage_mut(effect).enabled, "")
+            let toggle = ui
+                .checkbox(&mut rack.stage_mut(effect).enabled, "")
                 .on_hover_text(format!("Enable {}", effect.label()));
-            ui.selectable_value(selected, effect, effect.label());
+            let label = ui.selectable_value(selected, effect, effect.label());
+            toggle.labelled_by(label.id);
             if let Some((index, count)) = position {
                 if ui
                     .add_enabled(index > 0, Button::new("Up").small())

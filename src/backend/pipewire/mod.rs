@@ -36,6 +36,7 @@ pub use graph::{InputPort, StereoSink};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const LINK_TIMEOUT: Duration = Duration::from_secs(3);
 static PIPEWIRE_INIT: Once = Once::new();
 
 pub struct Route {
@@ -63,6 +64,7 @@ pub enum RouteState {
     Off,
     Missing,
     Connecting,
+    Paused,
     Linked,
     Failed(String),
 }
@@ -455,9 +457,11 @@ fn monitor_status(
             links[index] = Some(RouteLink::create(core, endpoints));
         }
         if let Some(link) = &links[index] {
-            match &*link.state.borrow() {
+            match &link.progress.borrow().state {
                 RouteState::Failed(error) => status = RouteState::Failed(error.clone()),
                 RouteState::Linked => {}
+                RouteState::Paused if status == RouteState::Linked => status = RouteState::Paused,
+                RouteState::Paused => {}
                 _ if !matches!(status, RouteState::Failed(_)) => status = RouteState::Connecting,
                 _ => {}
             }
@@ -472,10 +476,31 @@ struct Endpoints {
     target: (u32, u32),
 }
 
+struct LinkProgress {
+    state: RouteState,
+    since: Instant,
+}
+
+impl LinkProgress {
+    fn update(&mut self, state: RouteState) {
+        if self.state != state {
+            self.state = state;
+            self.since = Instant::now();
+        }
+    }
+
+    fn should_retry(&self) -> bool {
+        match self.state {
+            RouteState::Connecting => self.since.elapsed() >= LINK_TIMEOUT,
+            RouteState::Failed(_) => self.since.elapsed() >= RETRY_INTERVAL,
+            _ => false,
+        }
+    }
+}
+
 struct RouteLink {
     endpoints: Endpoints,
-    created: Instant,
-    state: Rc<RefCell<RouteState>>,
+    progress: Rc<RefCell<LinkProgress>>,
     _proxy_watch: Option<ProxyListener>,
     _info_watch: Option<LinkListener>,
     _link: Option<Link>,
@@ -483,9 +508,7 @@ struct RouteLink {
 
 impl RouteLink {
     fn keep(&self, endpoints: Endpoints) -> bool {
-        self.endpoints == endpoints
-            && !(matches!(*self.state.borrow(), RouteState::Failed(_))
-                && self.created.elapsed() >= RETRY_INTERVAL)
+        self.endpoints == endpoints && !self.progress.borrow().should_retry()
     }
 
     fn create(core: &Core, endpoints: Endpoints) -> Self {
@@ -496,11 +519,12 @@ impl RouteLink {
             "link.input.port" => endpoints.target.1.to_string(),
             "object.linger" => "false",
         };
-        let state = Rc::new(RefCell::new(RouteState::Connecting));
         let mut result = Self {
             endpoints,
-            created: Instant::now(),
-            state,
+            progress: Rc::new(RefCell::new(LinkProgress {
+                state: RouteState::Connecting,
+                since: Instant::now(),
+            })),
             _proxy_watch: None,
             _info_watch: None,
             _link: None,
@@ -511,19 +535,22 @@ impl RouteLink {
                     link.upcast_ref()
                         .add_listener_local()
                         .removed({
-                            let state = Rc::clone(&result.state);
+                            let progress = Rc::clone(&result.progress);
                             move || {
-                                let mut state = state.borrow_mut();
-                                if !matches!(*state, RouteState::Failed(_)) {
-                                    *state =
-                                        RouteState::Failed("PipeWire removed the route".into());
+                                let mut progress = progress.borrow_mut();
+                                if !matches!(progress.state, RouteState::Failed(_)) {
+                                    progress.update(RouteState::Failed(
+                                        "PipeWire removed the route".into(),
+                                    ));
                                 }
                             }
                         })
                         .error({
-                            let state = Rc::clone(&result.state);
+                            let progress = Rc::clone(&result.progress);
                             move |_, _, message| {
-                                *state.borrow_mut() = RouteState::Failed(message.to_owned())
+                                progress
+                                    .borrow_mut()
+                                    .update(RouteState::Failed(message.to_owned()))
                             }
                         })
                         .register(),
@@ -531,23 +558,28 @@ impl RouteLink {
                 result._info_watch = Some(
                     link.add_listener_local()
                         .info({
-                            let state = Rc::clone(&result.state);
+                            let progress = Rc::clone(&result.progress);
                             move |info| {
-                                *state.borrow_mut() = match info.state() {
+                                let state = match info.state() {
                                     LinkState::Active => RouteState::Linked,
+                                    LinkState::Paused => RouteState::Paused,
                                     LinkState::Error(error) => RouteState::Failed(error.to_owned()),
                                     LinkState::Unlinked => {
                                         RouteState::Failed("Route is unlinked".into())
                                     }
                                     _ => RouteState::Connecting,
                                 };
+                                progress.borrow_mut().update(state);
                             }
                         })
                         .register(),
                 );
                 result._link = Some(link);
             }
-            Err(error) => *result.state.borrow_mut() = RouteState::Failed(error.to_string()),
+            Err(error) => result
+                .progress
+                .borrow_mut()
+                .update(RouteState::Failed(error.to_string())),
         }
         result
     }
@@ -579,12 +611,36 @@ fn reconcile(
         target,
     };
     if let Some(link) = links.get(&id).filter(|link| link.keep(endpoints)) {
-        return link.state.borrow().clone();
+        return link.progress.borrow().state.clone();
     }
     // Drop the previous non-lingering link before requesting another one for this input.
     links.remove(&id);
     let link = RouteLink::create(core, endpoints);
-    let state = link.state.borrow().clone();
+    let state = link.progress.borrow().state.clone();
     links.insert(id, link);
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_stalled_links_but_keeps_paused_and_active_links() {
+        let mut progress = LinkProgress {
+            state: RouteState::Connecting,
+            since: Instant::now() - LINK_TIMEOUT,
+        };
+        assert!(progress.should_retry());
+        progress.update(RouteState::Paused);
+        progress.since = Instant::now() - LINK_TIMEOUT;
+        assert!(!progress.should_retry());
+        progress.update(RouteState::Linked);
+        progress.since = Instant::now() - LINK_TIMEOUT;
+        assert!(!progress.should_retry());
+        progress.update(RouteState::Failed("Disconnected".into()));
+        assert!(!progress.should_retry());
+        progress.since = Instant::now() - RETRY_INTERVAL;
+        assert!(progress.should_retry());
+    }
 }

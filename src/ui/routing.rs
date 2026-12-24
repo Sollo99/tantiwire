@@ -24,7 +24,7 @@ pub fn bus_controls(ui: &mut Ui, mixer: &mut MixerSettings, audio: &MixerAudio) 
             ui.push_id(index, |ui| {
                 let peak = gain_to_db(audio.bus_levels(index).peak);
                 let color = if peak >= 0. { WARNING } else { ACCENT };
-                ui.label(RichText::new(name).strong());
+                let label = ui.label(RichText::new(name).strong());
                 ui.add(
                     Slider::new(
                         &mut mixer.bus_gain_db[index],
@@ -32,7 +32,8 @@ pub fn bus_controls(ui: &mut Ui, mixer: &mut MixerSettings, audio: &MixerAudio) 
                     )
                     .fixed_decimals(1)
                     .suffix(" dB"),
-                );
+                )
+                .labelled_by(label.id);
                 let label = if peak.is_finite() {
                     format!("{peak:.1} dBFS")
                 } else {
@@ -150,6 +151,7 @@ pub fn monitor(
         if sink.is_some() {
             let (label, color) = match status {
                 RouteState::Linked => ("Monitoring", ACCENT),
+                RouteState::Paused => ("Monitor paused", MUTED_TEXT),
                 RouteState::Missing => ("Stereo output unavailable", WARNING),
                 RouteState::Failed(error) => {
                     ui.colored_label(WARNING, "Monitor route failed")

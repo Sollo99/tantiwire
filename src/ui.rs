@@ -76,29 +76,35 @@ pub fn channel_strip(
             ui.vertical(|ui| {
                 ui.set_width(STRIP_WIDTH);
                 let mut action = None;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("CH {:02}", index + 1))
-                            .monospace()
-                            .color(ACCENT),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(index + 1 < count, Button::new(">"))
-                            .on_hover_text("Move channel right")
-                            .clicked()
-                        {
-                            action = Some(ChannelAction::MoveRight);
-                        }
-                        if ui
-                            .add_enabled(index > 0, Button::new("<"))
-                            .on_hover_text("Move channel left")
-                            .clicked()
-                        {
-                            action = Some(ChannelAction::MoveLeft);
-                        }
-                    });
-                });
+                let channel_label = ui
+                    .horizontal(|ui| {
+                        let channel_label = ui.label(
+                            RichText::new(format!("CH {:02}", index + 1))
+                                .monospace()
+                                .color(ACCENT),
+                        );
+                        let channel_label = channel_label.id;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(index + 1 < count, Button::new(">"))
+                                .labelled_by(channel_label)
+                                .on_hover_text("Move channel right")
+                                .clicked()
+                            {
+                                action = Some(ChannelAction::MoveRight);
+                            }
+                            if ui
+                                .add_enabled(index > 0, Button::new("<"))
+                                .labelled_by(channel_label)
+                                .on_hover_text("Move channel left")
+                                .clicked()
+                            {
+                                action = Some(ChannelAction::MoveLeft);
+                            }
+                        });
+                        channel_label
+                    })
+                    .inner;
                 ui.add_space(5.0);
                 ui.add(
                     TextEdit::singleline(&mut config.name)
@@ -106,9 +112,10 @@ pub fn channel_strip(
                         .char_limit(MAX_NAME_LENGTH)
                         .hint_text("Channel name"),
                 )
+                .labelled_by(channel_label)
                 .on_hover_text("Channel name");
                 ui.add_space(6.0);
-                ui.label(RichText::new("INPUT").small().color(MUTED_TEXT));
+                let input_label = ui.label(RichText::new("INPUT").small().color(MUTED_TEXT));
                 let previous_signal = config.signal;
                 match input {
                     InputOptions::Demo(signals) => {
@@ -119,11 +126,14 @@ pub fn channel_strip(
                                 for &signal in signals {
                                     ui.selectable_value(&mut config.signal, signal, signal.label());
                                 }
-                            });
+                            })
+                            .response
+                            .labelled_by(input_label.id)
+                            .labelled_by(channel_label);
                     }
                     #[cfg(target_os = "linux")]
                     InputOptions::PipeWire { available, state } => {
-                        if pipewire_input(ui, config, available, state) {
+                        if pipewire_input(ui, config, available, state, input_label.id) {
                             action = Some(ChannelAction::RouteChanged);
                         }
                     }
@@ -140,7 +150,7 @@ pub fn channel_strip(
                     });
                     ui.vertical_centered(|ui| {
                         ui.set_width(58.0);
-                        ui.label(RichText::new("GAIN").small().color(MUTED_TEXT));
+                        let gain_label = ui.label(RichText::new("GAIN").small().color(MUTED_TEXT));
                         ui.spacing_mut().slider_width = 156.0;
                         let thickness = ui
                             .text_style_height(&egui::TextStyle::Body)
@@ -153,6 +163,8 @@ pub fn channel_strip(
                                     .fixed_decimals(1)
                                     .show_value(false),
                             )
+                            .labelled_by(gain_label.id)
+                            .labelled_by(channel_label)
                             .on_hover_text("Channel gain")
                             .changed();
                         ui.label(
@@ -172,6 +184,7 @@ pub fn channel_strip(
                         )
                         .frame_when_inactive(true),
                     )
+                    .labelled_by(channel_label)
                     .clicked();
                 if mute {
                     config.muted = !config.muted;
@@ -180,6 +193,7 @@ pub fn channel_strip(
                 ui.horizontal(|ui| {
                     if ui
                         .add(Button::selectable(config.solo, "Solo").frame_when_inactive(true))
+                        .labelled_by(channel_label)
                         .clicked()
                     {
                         config.solo = !config.solo;
@@ -190,6 +204,7 @@ pub fn channel_strip(
                             Button::selectable(config.invert_polarity, "Invert")
                                 .frame_when_inactive(true),
                         )
+                        .labelled_by(channel_label)
                         .on_hover_text("Invert input polarity")
                         .clicked()
                     {
@@ -207,7 +222,13 @@ pub fn channel_strip(
                     } else {
                         format!("Effects ({})", config.rack.enabled_count())
                     };
-                    if ui.button(label).clicked() {
+                    let effects = ui.button(label).labelled_by(channel_label);
+                    let effects = if index < 9 {
+                        effects.on_hover_text(format!("Channel effects (Ctrl+{})", index + 1))
+                    } else {
+                        effects
+                    };
+                    if effects.clicked() {
                         action = Some(ChannelAction::Effects);
                     }
                     if ui
@@ -216,6 +237,7 @@ pub fn channel_strip(
                             Button::new(RichText::new("Remove").small().color(MUTED_TEXT))
                                 .frame(false),
                         )
+                        .labelled_by(channel_label)
                         .clicked()
                     {
                         action = Some(ChannelAction::Remove);
@@ -233,6 +255,7 @@ fn pipewire_input(
     config: &mut ChannelConfig,
     available: &[InputPort],
     state: Option<&RouteState>,
+    input_label: egui::Id,
 ) -> bool {
     let label = config.input.as_ref().map_or_else(
         || "No input".into(),
@@ -272,10 +295,12 @@ fn pipewire_input(
             }
         })
         .response
+        .labelled_by(input_label)
         .on_hover_text(label);
     let (message, color) = match state {
         _ if config.input.is_none() => ("Unassigned", MUTED_TEXT),
         Some(RouteState::Linked) if !changed => ("Linked to virtual source", ACCENT),
+        Some(RouteState::Paused) if !changed => ("Route paused", MUTED_TEXT),
         Some(RouteState::Missing) if !changed => ("Input unavailable", WARNING),
         Some(RouteState::Failed(error)) if !changed => {
             ui.label(
@@ -296,6 +321,19 @@ fn meter(ui: &mut Ui, levels: Levels) {
     let peak = gain_to_db(levels.peak);
     let rms = gain_to_db(levels.rms);
     let (rect, _) = ui.allocate_exact_size(vec2(92.0, 156.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_meter(ui, rect, peak, rms);
+    }
+    ui.add_space(2.0);
+    ui.label(level_label(
+        "PK ",
+        peak,
+        if peak >= 0.0 { WARNING } else { ACCENT },
+    ));
+    ui.label(level_label("RMS", rms, MUTED_TEXT));
+}
+
+fn paint_meter(ui: &Ui, rect: Rect, peak: f32, rms: f32) {
     let painter = ui.painter();
     let y = |db: f32| egui::remap_clamp(db, METER_FLOOR..=0.0, rect.bottom()..=rect.top());
     for tick in [0.0, -12.0, -24.0, -36.0, -48.0, -60.0] {
@@ -335,13 +373,6 @@ fn meter(ui: &mut Ui, levels: Levels) {
             }
         }
     }
-    ui.add_space(2.0);
-    ui.label(level_label(
-        "PK ",
-        peak,
-        if peak >= 0.0 { WARNING } else { ACCENT },
-    ));
-    ui.label(level_label("RMS", rms, MUTED_TEXT));
 }
 
 fn level_label(label: &str, db: f32, color: Color32) -> RichText {
