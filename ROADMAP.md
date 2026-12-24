@@ -80,15 +80,19 @@ Validated native LADSPA and LV2 gain fixtures, an LV2 strip receiving synthetic 
 
 ## v0.6 | Stability and Usability
 
-- [ ] Improve device recovery and error handling.
-- [ ] Add keyboard shortcuts.
-- [ ] Improve accessibility and GUI responsiveness.
-- [ ] Benchmark real-time performance.
-- [ ] Test on older hardware.
-- [ ] Test long-running capture and routing.
-- [ ] Add integration and regression tests.
+- [x] Improve device recovery and error handling.
+- [x] Add keyboard shortcuts.
+- [x] Improve accessibility and GUI responsiveness.
+- [x] Benchmark real-time performance.
+- [x] Test on older hardware.
+- [x] Test long-running capture and routing.
+- [x] Add integration and regression tests.
 
 **Done when:** The application is reliable enough for regular mixing and routing.
+
+Regression tests cover keyboard focus, channel limits, and retries for stalled PipeWire links. A Linux integration test disconnected a synthetic input and confirmed that the strip fell silent. Audio returned automatically when the source reappeared with either the same node ID or a new one.
+
+## v0.7 | ReWork UI/UX
 
 ## v1.0 | Public Release
 
