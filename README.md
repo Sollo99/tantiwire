@@ -2,7 +2,7 @@
 
 A native Linux desktop mixer that combines audio from multiple PipeWire capture devices into one virtual multichannel source. Each input has its own effects chain and can feed two stereo buses.
 
-**v0.5.1** · Linux with PipeWire · Offline demo on Linux and Windows
+**v0.6.0** · Linux with PipeWire · Offline demo on Linux and Windows
 
 ## Contents
 
@@ -81,6 +81,12 @@ cargo fmt --all -- --check
 cargo check --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+Run the [Demo benchmark](ROADMAP.md#v06--stability-and-usability) in release mode to measure processing time for 1, 8, and 32 strips with the native effects and both buses enabled.
+
+```sh
+cargo test --locked --release benchmark_demo_blocks -- --ignored --nocapture
 ```
 
 ## Documentation

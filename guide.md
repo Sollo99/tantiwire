@@ -1,6 +1,6 @@
 # TantiWire User Guide
 
-This guide covers TantiWire **v0.5.1**. Follow the Demo walkthrough to learn the mixer controls, or start with PipeWire to combine live inputs on Linux.
+This guide covers TantiWire **v0.6.0**. Follow the Demo walkthrough to learn the mixer controls, or start with PipeWire to combine live inputs on Linux.
 
 ## Contents
 
@@ -8,6 +8,7 @@ This guide covers TantiWire **v0.5.1**. Follow the Demo walkthrough to learn the
 - [Try the mixer in Demo mode](#try-the-mixer-in-demo-mode)
 - [Set up live inputs with PipeWire](#set-up-live-inputs-with-pipewire)
 - [Work with channel strips](#work-with-channel-strips)
+- [Keyboard shortcuts](#keyboard-shortcuts)
 - [Shape a signal with native effects](#shape-a-signal-with-native-effects)
 - [Mix to buses and monitor](#mix-to-buses-and-monitor)
 - [Read the spectrum and timing](#read-the-spectrum-and-timing)
@@ -64,6 +65,18 @@ An assigned input that disappears shows **Input unavailable**. TantiWire keeps i
 | **Invert** | Reverse input polarity before effects. Use this to compare how two microphones on the same source combine. |
 | **Effects** | Open the strip's rack. The count on the button reflects enabled native effects. **FX bypassed** appears while the rack is bypassed. |
 | **Remove** | Remove the entire strip and its settings from the current setup. |
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+N | Add a channel, up to the 32-channel limit. |
+| Ctrl+S | Open the save dialog for the current mixer setup. |
+| Ctrl+R | Show or hide Routing. |
+| Ctrl+P | Show or hide Spectrum. |
+| Ctrl+1 through Ctrl+9 | Open Effects for the corresponding channel in the current strip order. |
+
+Shortcuts pause while a text field, popup menu, or preset dialog has focus. Hover over the toolbar buttons to see their shortcuts.
 
 ## Shape a signal with native effects
 
@@ -166,7 +179,8 @@ If `presets.json` is missing, TantiWire looks for the previous `mixer.json` in t
 | Demo meters move and there is no sound | Demo provides visual monitoring of synthetic signals. For audible monitoring, use a live input and a stereo bus destination in PipeWire mode. |
 | **PipeWire** is missing | Use a Linux build. The Windows build provides Demo mode. |
 | TantiWire cannot connect to PipeWire | Check that the desktop PipeWire session is running. With WirePlumber, `wpctl status` shows the active graph and discovered devices. [WirePlumber command reference](https://pipewire.pages.freedesktop.org/wireplumber/tools/wpctl.html) |
-| **Input unavailable** or **Waiting for route** | Check the hardware connection and input selector. Choose the present device and port if their names changed. Hover over **Route failed · retrying** for the detailed error. |
+| **Input unavailable** or **Waiting for route** | Check the hardware connection and input selector. Choose the present device and port if their names changed. TantiWire retries a stalled connection after three seconds. Hover over **Route failed · retrying** for the detailed error. |
+| **Route paused** or **Monitor paused** | PipeWire has paused the link. TantiWire keeps the connection and waits for it to become active. |
 | Input is linked and the meter is silent | Verify signal and gain at the source, then check strip **Mute**, **Solo** on other strips, and the gate threshold. |
 | The receiving app has no signal or shows fewer inputs | Check the strip meter and select **TantiWire** again. Use a client that exposes the full multichannel source and map its inputs by strip order. |
 | The bus meter moves and the output is silent | Check the selected monitor bus and destination, confirm **Monitoring**, and verify the output device volume. A missing destination appears as **Output unavailable**. |

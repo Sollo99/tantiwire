@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Added keyboard shortcuts for channels, preset saving, routing, spectrum, and the first nine effects racks.
+- Linked controls to their labels for screen readers and reduced meter drawing outside the visible area.
+- Moved Linux plugin discovery to a background thread.
+- Added retries for stalled PipeWire links and distinct status messages for paused links.
+- Added a release-mode benchmark for Demo processing and regression tests for shortcuts and link recovery.
+
 ## 0.5.1
 
 - Added named mixer presets with selection, overwrite, rename, and deletion. The library imports the previous single preset when available.
