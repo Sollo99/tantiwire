@@ -1,7 +1,8 @@
 use std::{io, sync::Arc, time::Duration};
 
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Frame, Layout, Panel, RichText, ScrollArea, Ui,
+    self, Align, Button, CentralPanel, Frame, Key, Layout, Modifiers, Panel, RichText, ScrollArea,
+    Ui,
 };
 
 use crate::{
@@ -198,6 +199,76 @@ impl MixerApp {
         self.publish_channels();
     }
 
+    fn add_channel(&mut self) {
+        if self.channels.len() < MAX_CHANNELS {
+            let id = self.push_channel(ChannelConfig::new(
+                format!("Channel {}", self.next_id),
+                Signal::default(),
+            ));
+            self.reveal_channel = Some(id);
+            self.publish_channels();
+        }
+    }
+
+    fn open_effects(&mut self, index: usize) {
+        let Some(channel) = self.channels.get(index) else {
+            return;
+        };
+        if self.effects_channel == Some(channel.id) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        self.plugin_editor.open(&channel.config.plugins);
+        self.effects_channel = Some(channel.id);
+        self.reveal_channel = Some(channel.id);
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.preset_editor.is_open() || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        let key = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if modifiers.matches_exact(Modifiers::CTRL) => Some(*key),
+                _ => None,
+            })
+        });
+        match key {
+            Some(Key::N) => self.add_channel(),
+            Some(Key::S) => {
+                if let Some(library) = &self.library {
+                    self.preset_editor.open_save(library);
+                }
+            }
+            Some(Key::R) => self.routing_open = !self.routing_open,
+            Some(Key::P) => self.spectrum_open = !self.spectrum_open,
+            Some(key) => {
+                let numbers = [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                    Key::Num8,
+                    Key::Num9,
+                ];
+                if let Some(index) = numbers.iter().position(|&number| number == key) {
+                    self.open_effects(index);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn header(&mut self, ui: &mut Ui) {
         let demo = self.backend.is_demo();
         ui.horizontal(|ui| {
@@ -218,12 +289,14 @@ impl MixerApp {
                         Button::selectable(self.spectrum_open, "Spectrum")
                             .frame_when_inactive(true),
                     )
+                    .on_hover_text("Toggle spectrum (Ctrl+P)")
                     .clicked()
                 {
                     self.spectrum_open = !self.spectrum_open;
                 }
                 if ui
                     .add(Button::selectable(self.routing_open, "Routing").frame_when_inactive(true))
+                    .on_hover_text("Toggle routing (Ctrl+R)")
                     .clicked()
                 {
                     self.routing_open = !self.routing_open;
@@ -261,15 +334,11 @@ impl MixerApp {
                 .min_size(egui::vec2(108.0, 28.0));
             if ui
                 .add_enabled(self.channels.len() < MAX_CHANNELS, add)
+                .on_hover_text("Add channel (Ctrl+N)")
                 .on_disabled_hover_text(format!("Limit: {MAX_CHANNELS} channels"))
                 .clicked()
             {
-                let id = self.push_channel(ChannelConfig::new(
-                    format!("Channel {}", self.next_id),
-                    Signal::default(),
-                ));
-                self.reveal_channel = Some(id);
-                self.publish_channels();
+                self.add_channel();
             }
             if let Some(library) = &self.library {
                 if let Some(action) = self.preset_editor.toolbar(ui, library) {
@@ -394,12 +463,7 @@ impl MixerApp {
             }
             #[cfg(target_os = "linux")]
             Some((_, ChannelAction::RouteChanged)) => self.publish_channels(),
-            Some((index, ChannelAction::Effects)) => {
-                #[cfg(target_os = "linux")]
-                self.plugin_editor
-                    .open(&self.channels[index].config.plugins);
-                self.effects_channel = Some(self.channels[index].id);
-            }
+            Some((index, ChannelAction::Effects)) => self.open_effects(index),
             None => {}
         }
     }
@@ -604,6 +668,7 @@ impl MixerApp {
 
 impl eframe::App for MixerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.shortcuts(ui.ctx());
         Panel::top("mixer_toolbar")
             .resizable(false)
             .frame(Frame::new().fill(ui::SURFACE).inner_margin(16))
@@ -635,7 +700,9 @@ impl eframe::App for MixerApp {
         {
             self.preset_action(action);
         }
-        if !self.channels.is_empty() || !self.backend.is_demo() {
+        if (!self.channels.is_empty() || !self.backend.is_demo())
+            && ui.input(|input| input.viewport().minimized != Some(true))
+        {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
     }
@@ -644,6 +711,50 @@ impl eframe::App for MixerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_respect_channel_limits_and_keyboard_focus() {
+        let ctx = egui::Context::default();
+        let mut app = MixerApp::new().unwrap();
+        app.replace_channels(vec![ChannelConfig::new("Voice", Signal::Sine440)]);
+        let press = |app: &mut MixerApp, key| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                app.shortcuts(ui.ctx());
+                ui.text_edit_singleline(&mut app.channels[0].config.name);
+            });
+        };
+        press(&mut app, Key::N);
+        assert_eq!(app.channels.len(), 2);
+        press(&mut app, Key::Num2);
+        assert_eq!(app.effects_channel, Some(app.channels[1].id));
+        press(&mut app, Key::Num9);
+        assert_eq!(app.effects_channel, Some(app.channels[1].id));
+        press(&mut app, Key::R);
+        press(&mut app, Key::P);
+        assert!(app.routing_open && app.spectrum_open);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            ui.text_edit_singleline(&mut app.channels[0].config.name)
+                .request_focus();
+        });
+        press(&mut app, Key::N);
+        assert_eq!(app.channels.len(), 2);
+        app.replace_channels(vec![
+            ChannelConfig::new("Tone", Signal::Sine440);
+            MAX_CHANNELS
+        ]);
+        app.add_channel();
+        assert_eq!(app.channels.len(), MAX_CHANNELS);
+    }
 
     #[test]
     fn toolbar_leaves_room_for_mixer_channels() {

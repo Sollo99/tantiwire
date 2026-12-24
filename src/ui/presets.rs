@@ -38,6 +38,17 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub fn open_save(&mut self, library: &Library) {
+        self.dialog = Some(match library.selected() {
+            Some(name) => Dialog::Choose(name.to_owned()),
+            None => new_preset(),
+        });
+    }
+
     pub fn toolbar(&mut self, ui: &mut Ui, library: &Library) -> Option<Action> {
         let mut action = None;
         let hint = library.path().display().to_string();
@@ -81,11 +92,12 @@ impl Editor {
             )
             .on_hover_text(name);
         }
-        if ui.button("Save preset").on_hover_text(hint).clicked() {
-            self.dialog = Some(match library.selected() {
-                Some(name) => Dialog::Choose(name.to_owned()),
-                None => new_preset(),
-            });
+        if ui
+            .button("Save preset")
+            .on_hover_text(format!("Save preset (Ctrl+S)\n{hint}"))
+            .clicked()
+        {
+            self.open_save(library);
         }
         action
     }
