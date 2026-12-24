@@ -2,7 +2,7 @@
 
 A native Linux desktop mixer that combines audio from multiple PipeWire capture devices into one virtual multichannel source. Each input has its own effects chain and can feed two stereo buses.
 
-**v0.5.0** · Linux with PipeWire · Offline demo on Linux and Windows
+**v0.5.1** · Linux with PipeWire · Offline demo on Linux and Windows
 
 ## Contents
 
@@ -49,7 +49,7 @@ The app opens in **Demo** mode. Select a 440 Hz tone, 110 Hz tone, white noise, 
 
 The virtual source publishes direct outputs in strip order, followed by enabled stereo bus pairs. Reordering strips or changing the number of strips or published buses briefly interrupts external clients while the source is rebuilt. Saved input assignments reconnect when their node and port names return.
 
-Native routing and monitoring have been exercised with synthetic PipeWire sources and sinks. Long-running synchronization across physical USB devices and monitoring latency on physical outputs are still awaiting validation. See the [roadmap](ROADMAP.md) for test coverage and pending checks.
+Linux recordings confirmed capture and synchronization across multiple physical USB devices. Monitoring latency was also validated on physical audio outputs. See the [roadmap](ROADMAP.md) for test coverage and pending checks.
 
 ## External plugins
 
@@ -63,16 +63,14 @@ Mixer presets keep plugin order, bypass flags, parameter values, and model paths
 
 ## Presets
 
-**Save preset** writes the current strip settings, device mappings, effects, and routing to a JSON file. **Load preset** reloads that file. The app reads it when it starts in Demo mode. Preset versions 1 through 5 are supported.
-
-**Factory presets → Drum Inputs (3 channels)** replaces the current mixer setup with two dry inputs and a processed kick. Demo mode uses synthetic signals. In PipeWire mode, assign ports to match your devices.
+Use **Save preset** to name a setup. With a preset selected, choose **Overwrite** or **Create new** before entering the name. Open **Saved presets** to load a setup by name, rename it, or delete it. The app restores the selected preset in Demo mode at startup.
 
 | Platform | Preset file |
 | --- | --- |
-| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/tantiwire/mixer.json` |
-| Windows | `%APPDATA%\TantiWire\config\mixer.json` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/tantiwire/presets.json` |
+| Windows | `%APPDATA%\TantiWire\config\presets.json` |
 
-If the TantiWire preset file is missing, the app also checks the previous preset location. **Save preset** writes to the TantiWire path.
+When the library is missing, TantiWire reads the previous `mixer.json` as **Imported preset**. The first change to the library writes `presets.json`. See the [preset guide](guide.md#save-and-restore-a-setup) for details.
 
 ## Development
 

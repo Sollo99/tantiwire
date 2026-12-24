@@ -1,6 +1,6 @@
 # TantiWire User Guide
 
-This guide covers TantiWire **v0.5.0**. Follow the Demo walkthrough to learn the mixer controls, or start with PipeWire to combine live inputs on Linux.
+This guide covers TantiWire **v0.5.1**. Follow the Demo walkthrough to learn the mixer controls, or start with PipeWire to combine live inputs on Linux.
 
 ## Contents
 
@@ -25,7 +25,7 @@ cd tantiwire
 cargo run --locked
 ```
 
-The app starts in **Demo** mode and loads your saved mixer preset when available. The top-right label shows the current mode. **PipeWire** is available on Linux. **Routing**, **Spectrum**, and the native effects are available in Demo mode on both platforms.
+The app starts in **Demo** mode and restores the selected mixer preset when available. The top-right label shows the current mode. **PipeWire** is available on Linux. **Routing**, **Spectrum**, and the native effects are available in Demo mode on both platforms.
 
 ## Try the mixer in Demo mode
 
@@ -109,6 +109,12 @@ For example, send a microphone and guitar to **Bus A** for monitoring and give e
 - **DSP** shows the longest configured native processing delay. In **Routing**, enable **Align channel latency** to delay shorter strip paths to match it. External plugin latency is outside that calculation.
 - In PipeWire mode, **Graph** shows the driver's reported delay. **XRUN recoveries** counts recovery transitions observed while the mixer node runs. Treat these as graph diagnostics. End-to-end monitoring latency requires a separate measurement.
 
+### Measure monitoring latency
+
+Use a short test pulse and capture two signals on the same recorder clock. Feed one copy of the pulse directly to a reference input and the other through TantiWire's capture input, bus, and physical monitor output. Record the monitor return on a second input. Keep both measurement inputs out of the monitored bus to avoid feedback.
+
+Compare the pulse onsets in the two tracks. Divide the sample offset by the recorder's sample rate and multiply by 1,000 to get milliseconds. For example, 480 samples at 48 kHz correspond to 10 ms. Repeat with the same devices and quantum, first with effects bypassed and then with the intended effects active. Record the settings alongside each result.
+
 ## Add LADSPA, LV2, or NAM
 
 ### Add and edit an external effect
@@ -132,24 +138,26 @@ Plugin order and settings are stored when you save the mixer preset. Use trusted
 
 ## Save and restore a setup
 
-| Action | What happens |
-| --- | --- |
-| **Save preset** | Writes the current mixer setup to one JSON file, replacing its previous contents. |
-| **Load preset** | Replaces the current channels and mixer settings with the saved setup. |
-| **Factory presets → Drum Inputs (3 channels)** | Replaces the current channels with **M-Track Left**, **M-Track Right**, and **Kick**. The Kick strip has native processing enabled. |
+1. Click **Save preset**. If a preset is selected, choose **Overwrite** to update it or **Create new** to keep it and save a separate setup.
+2. Enter a name of up to 48 characters. **Overwrite** starts with the selected name and lets you change it. Names must be unique regardless of capitalization.
+3. Confirm with **Save** or **Overwrite**. The saved name appears next to **Saved presets**. Use **Cancel** to leave the library unchanged.
+
+Open **Saved presets** and click a name to load that setup. This replaces the current mixer settings, including unsaved edits. Click the selected name again to restore its saved settings.
+
+Use **Rename** beside an entry to change its name without loading it. Use **Delete** and confirm to remove an entry. Deleting the selected preset clears the selection and leaves the current mixer settings in place.
 
 The saved preset includes strip order, names, device mappings, gains, mute, solo, polarity, effects, bus sends, pan, bus gains, and latency alignment. It stores external plugin settings and model paths. Keep copies of the plugin bundles and model files separately when moving your setup to another machine.
 
-Hover over **Save preset** or **Load preset** to see the exact file path.
+Hover over **Save preset** or **Saved presets** to see the library path.
 
 | Platform | Default file |
 | --- | --- |
-| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/tantiwire/mixer.json` |
-| Windows | `%APPDATA%\TantiWire\config\mixer.json` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/tantiwire/presets.json` |
+| Windows | `%APPDATA%\TantiWire\config\presets.json` |
 
-To keep multiple setups, copy the JSON file after saving each one. To restore a backup, close the app, put the chosen file at the default path, and relaunch. Preset versions 1 through 5 are supported. After relaunching, reselect **PipeWire** and choose your monitor destination when needed.
+Back up `presets.json` to keep the entire library and its selection. To restore a backup, close the app, replace the file, and relaunch. Reselect **PipeWire** and choose your monitor destination when needed.
 
-To try the drum preset, save your current setup first. In **Demo**, the two M-Track strips use tones and the Kick strip uses **Synthetic kick**. In **PipeWire**, check the three input menus and substitute your own capture ports if the reference M-Track and Snowball devices are unavailable.
+If `presets.json` is missing, TantiWire looks for the previous `mixer.json` in the TantiWire configuration directory and then in the older Linux Studio Mixer directory. Versions 1 through 5 appear as **Imported preset**. The first library change writes `presets.json` and preserves the original file.
 
 ## Troubleshoot common problems
 
@@ -165,5 +173,3 @@ To try the drum preset, save your current setup first. In **Demo**, the two M-Tr
 | A plugin disappears from the scan | Verify the installation and runtime library. Check that the plugin exposes a supported mono input and output and declares real-time-capable processing. |
 | NAM loads with an error or the sound is unexpected | Hover over the PipeWire status text for the full error. Verify the absolute model path, readability, and session sample rate. Check rack bypass, plugin enable state, and whether the capture needs a cabinet stage. |
 | A preset seems to miss recent plugin edits | Click **Apply plugin changes** before **Save preset**. Verify the file location by hovering over either preset button. |
-
-Physical USB synchronization and guitar monitoring latency still await hardware testing. The [roadmap](ROADMAP.md) records the Linux tests completed so far.
