@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Added named mixer presets with selection, overwrite, rename, and deletion. The library imports the previous single preset when available.
+- Replaced the separate load button with the Saved presets menu and restored the last selection on startup.
+- Removed the built-in Drum Inputs preset. Saved mixer presets and the synthetic kick signal remain available.
+- Documented Linux validation of multi-device USB capture, synchronization, and monitoring latency on physical audio outputs.
+
 ## 0.5.0
 
 - Added mono LADSPA and LV2 discovery and hosting in Linux PipeWire mode.
