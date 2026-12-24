@@ -8,12 +8,14 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+mod library;
+pub use library::{Library, MAX_PRESET_NAME};
+
 use crate::{
     APP_NAME,
-    dsp::rack::Effect,
     mixer::{
         ChannelConfig, MAX_BUS_GAIN_DB, MAX_CHANNELS, MAX_GAIN_DB, MAX_NAME_LENGTH,
-        MAX_PORT_NAME_BYTES, MIN_BUS_GAIN_DB, MIN_GAIN_DB, MixerSettings, PortKey, Signal,
+        MAX_PORT_NAME_BYTES, MIN_BUS_GAIN_DB, MIN_GAIN_DB, MixerSettings,
     },
 };
 
@@ -27,27 +29,11 @@ struct Preset {
     state: MixerPreset,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixerPreset {
     pub channels: Vec<ChannelConfig>,
     #[serde(default)]
     pub mixer: MixerSettings,
-}
-
-#[derive(Serialize)]
-struct PresetRef<'a> {
-    version: u32,
-    channels: &'a [ChannelConfig],
-    mixer: MixerSettings,
-}
-
-pub fn default_path() -> Option<PathBuf> {
-    config_path(APP_NAME)
-}
-
-pub fn load_default(path: &Path) -> io::Result<MixerPreset> {
-    let legacy_path = config_path("LinuxStudioMixer");
-    load_with_fallback(path, legacy_path.as_deref())
 }
 
 fn config_path(app_name: &str) -> Option<PathBuf> {
@@ -61,41 +47,6 @@ fn load_with_fallback(path: &Path, legacy_path: Option<&Path>) -> io::Result<Mix
         }
         result => result,
     }
-}
-
-pub fn drum_inputs() -> Vec<ChannelConfig> {
-    const M_TRACK: &str =
-        "alsa_input.usb-BurrBrown_from_Texas_Instruments_USB_AUDIO_CODEC-00.analog-stereo";
-    const SNOWBALL: &str =
-        "alsa_input.usb-BLUE_MICROPHONE_Blue_Snowball_SUGA_2021_01_30_42142-00.mono-fallback";
-    let assignments = [
-        ("M-Track Left", Signal::Sine440, M_TRACK, "capture_FL"),
-        ("M-Track Right", Signal::Sine110, M_TRACK, "capture_FR"),
-        ("Kick", Signal::Kick, SNOWBALL, "capture_MONO"),
-    ];
-    let mut channels = Vec::with_capacity(assignments.len());
-    for (name, signal, node, port) in assignments {
-        let mut channel = ChannelConfig::new(name, signal);
-        channel.input = Some(PortKey {
-            node: node.into(),
-            port: port.into(),
-        });
-        channels.push(channel);
-    }
-    let rack = &mut channels[2].rack;
-    for effect in [
-        Effect::HighPass,
-        Effect::LowPass,
-        Effect::Gate,
-        Effect::Compressor,
-        Effect::Limiter,
-    ] {
-        rack.stage_mut(effect).enabled = true;
-    }
-    rack.stage_mut(Effect::HighPass).values[0] = 35.;
-    rack.stage_mut(Effect::LowPass).values[0] = 250.;
-    rack.stage_mut(Effect::Compressor).values[4] = 14.;
-    channels
 }
 
 fn load(path: &Path) -> io::Result<MixerPreset> {
@@ -115,28 +66,6 @@ fn load(path: &Path) -> io::Result<MixerPreset> {
     }
     validate(&preset.state.channels, preset.state.mixer)?;
     Ok(preset.state)
-}
-
-pub fn save(path: &Path, channels: &[ChannelConfig], mixer: MixerSettings) -> io::Result<()> {
-    validate(channels, mixer)?;
-    let directory = path
-        .parent()
-        .ok_or_else(|| invalid("Missing preset directory"))?;
-    fs::create_dir_all(directory)?;
-    let mut temporary = NamedTempFile::new_in(directory)?;
-    let preset = PresetRef {
-        version: SCHEMA_VERSION,
-        channels,
-        mixer,
-    };
-    serde_json::to_writer_pretty(&mut temporary, &preset).map_err(io::Error::other)?;
-    temporary.write_all(b"\n")?;
-    if temporary.as_file().metadata()?.len() > MAX_PRESET_BYTES {
-        return Err(invalid("Preset exceeds 512 KiB"));
-    }
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 fn validate(channels: &[ChannelConfig], mixer: MixerSettings) -> io::Result<()> {
@@ -190,6 +119,16 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        dsp::rack::Effect,
+        mixer::{PortKey, Signal},
+    };
+
+    fn save_legacy(path: &Path, channels: &[ChannelConfig], mixer: MixerSettings) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let preset = serde_json::json!({"version": 5, "channels": channels, "mixer": mixer});
+        fs::write(path, serde_json::to_vec(&preset).unwrap()).unwrap();
+    }
 
     #[test]
     fn loads_the_legacy_preset_only_when_the_new_preset_is_missing() {
@@ -199,13 +138,13 @@ mod tests {
         let old_channels = [ChannelConfig::new("Previous", Signal::Sine440)];
         let new_channels = [ChannelConfig::new("Current", Signal::Sine110)];
         let settings = MixerSettings::default();
-        save(&legacy, &old_channels, settings).unwrap();
+        save_legacy(&legacy, &old_channels, settings);
 
         let read = || load_with_fallback(&current, Some(&legacy));
         assert_eq!(read().unwrap().channels, old_channels);
         assert!(!current.exists());
 
-        save(&current, &new_channels, settings).unwrap();
+        save_legacy(&current, &new_channels, settings);
         assert_eq!(read().unwrap().channels, new_channels);
         assert_eq!(load(&legacy).unwrap().channels, old_channels);
 
@@ -214,14 +153,75 @@ mod tests {
     }
 
     #[test]
+    fn manages_named_presets_and_restores_the_last_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("presets.json");
+        let mut library = Library::open_at(path.clone(), None).unwrap();
+        let mut stale = Library::open_at(path.clone(), None).unwrap();
+        let mut preset = MixerPreset {
+            channels: vec![ChannelConfig::new("Voice", Signal::Sine440)],
+            mixer: MixerSettings::default(),
+        };
+        assert!(library.save("  ", None, preset.clone()).is_err());
+        library.save(" Voice ", None, preset.clone()).unwrap();
+        assert!(stale.save("Other", None, preset.clone()).is_err());
+        assert!(library.save("voice", None, preset.clone()).is_err());
+        preset.channels[0].gain_db = -6.;
+        library.save("Music", None, preset.clone()).unwrap();
+        assert_eq!(library.select("Voice").unwrap().channels[0].gain_db, 0.);
+        assert!(library.rename("Voice", "Music").is_err());
+        library.rename("Voice", "Speech").unwrap();
+        assert_eq!(
+            Library::open_at(path.clone(), None).unwrap().selected(),
+            Some("Speech")
+        );
+        library
+            .save("Podcast", Some("Speech"), preset.clone())
+            .unwrap();
+        assert_eq!(library.names().collect::<Vec<_>>(), ["Music", "Podcast"]);
+        assert_eq!(library.current(), Some(&preset));
+        library.delete("Music").unwrap();
+        assert_eq!(library.selected(), Some("Podcast"));
+        library.delete("Podcast").unwrap();
+        let restored = Library::open_at(path, None).unwrap();
+        assert_eq!(restored.selected(), None);
+        assert_eq!(restored.names().count(), 0);
+    }
+
+    #[test]
+    fn deleting_an_imported_preset_does_not_restore_it_on_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("presets.json");
+        let old = directory.path().join("mixer.json");
+        let channels = [ChannelConfig::new("Old", Signal::Kick)];
+        save_legacy(&old, &channels, MixerSettings::default());
+        let mut library = Library::open_at(path.clone(), None).unwrap();
+        assert_eq!(library.selected(), Some("Imported preset"));
+        assert_eq!(library.current().unwrap().channels, channels);
+        library.delete("Imported preset").unwrap();
+        assert_eq!(Library::open_at(path, None).unwrap().names().count(), 0);
+        assert_eq!(load(&old).unwrap().channels, channels);
+    }
+
+    #[test]
     fn saves_and_replaces_a_preset_without_losing_settings() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config/mixer.json");
+        let path = directory.path().join("config/presets.json");
+        let mut library = Library::open_at(path.clone(), None).unwrap();
         let mut channels = vec![
             ChannelConfig::new("Left", Signal::Sine440),
             ChannelConfig::new("Ruído", Signal::WhiteNoise),
         ];
-        save(&path, &channels, MixerSettings::default()).unwrap();
+        library
+            .save(
+                "Session",
+                None,
+                MixerPreset {
+                    channels: channels.clone(),
+                    mixer: MixerSettings::default(),
+                },
+            )
+            .unwrap();
         channels[1].gain_db = -12.5;
         channels[1].muted = true;
         channels[1].solo = true;
@@ -254,12 +254,40 @@ mod tests {
             align_latency: false,
             bus_gain_db: [-6., -15.],
         };
-        save(&path, &channels, mixer).unwrap();
-        let loaded = load(&path).unwrap();
+        library
+            .save(
+                "Session",
+                Some("Session"),
+                MixerPreset {
+                    channels: channels.clone(),
+                    mixer,
+                },
+            )
+            .unwrap();
+        let restored = Library::open_at(path.clone(), None).unwrap();
+        let loaded = restored.current().unwrap();
         assert_eq!(loaded.channels, channels);
         assert_eq!(loaded.mixer, mixer);
-        assert!(save(&path, &vec![channels[0].clone(); MAX_CHANNELS + 1], mixer).is_err());
-        assert_eq!(load(&path).unwrap().channels, channels);
+        assert!(
+            library
+                .save(
+                    "Session",
+                    Some("Session"),
+                    MixerPreset {
+                        channels: vec![channels[0].clone(); MAX_CHANNELS + 1],
+                        mixer
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(
+            Library::open_at(path, None)
+                .unwrap()
+                .current()
+                .unwrap()
+                .channels,
+            channels
+        );
     }
 
     #[test]
@@ -290,18 +318,9 @@ mod tests {
     }
 
     #[test]
-    fn drum_preset_only_processes_the_kick_and_rejects_invalid_orders() {
-        let mut channels = drum_inputs();
-        assert!(validate(&channels, MixerSettings::default()).is_ok());
-        assert_eq!(
-            channels
-                .iter()
-                .map(|c| c.rack.enabled_count())
-                .collect::<Vec<_>>(),
-            [0, 0, 5]
-        );
-        assert_eq!(channels[2].signal, Signal::Kick);
-        channels[2].rack.order[0] = Effect::Limiter;
+    fn rejects_invalid_effect_order() {
+        let mut channels = [ChannelConfig::new("Tone", Signal::Sine440)];
+        channels[0].rack.order[0] = Effect::Limiter;
         assert!(validate(&channels, MixerSettings::default()).is_err());
     }
 

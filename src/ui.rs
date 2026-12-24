@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 pub mod plugins;
+pub mod presets;
 pub mod rack;
 pub mod routing;
 

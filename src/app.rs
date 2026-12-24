@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use eframe::egui::{
     self, Align, Button, CentralPanel, Frame, Layout, Panel, RichText, ScrollArea, Ui,
@@ -56,7 +56,8 @@ pub struct MixerApp {
     monitor_bus: usize,
     #[cfg(target_os = "linux")]
     monitor_sink: Option<String>,
-    preset_path: Option<PathBuf>,
+    library: Option<presets::Library>,
+    preset_editor: ui::presets::Editor,
     notice: Option<(String, bool)>,
 }
 
@@ -82,30 +83,30 @@ impl MixerApp {
             monitor_bus: 0,
             #[cfg(target_os = "linux")]
             monitor_sink: None,
-            preset_path: presets::default_path(),
+            library: None,
+            preset_editor: ui::presets::Editor::default(),
             notice: None,
         };
-        let defaults = || {
-            vec![
+        match presets::Library::open() {
+            Ok(library) => app.library = Some(library),
+            Err(error) => {
+                app.notice = Some((format!("Could not open saved presets: {error}"), true))
+            }
+        }
+        if let Some(preset) = app
+            .library
+            .as_ref()
+            .and_then(presets::Library::current)
+            .cloned()
+        {
+            app.restore_preset(preset);
+        } else {
+            app.replace_channels(vec![
                 ChannelConfig::new("Reference tone", Signal::Sine440),
                 ChannelConfig::new("Low tone", Signal::Sine110),
                 ChannelConfig::new("Noise floor", Signal::WhiteNoise),
-            ]
-        };
-        let configs = match app.preset_path.as_deref().map(presets::load_default) {
-            Some(Ok(preset)) => {
-                app.mixer_settings = preset.mixer;
-                app.audio.set_controls(preset.mixer);
-                preset.channels
-            }
-            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => defaults(),
-            Some(Err(error)) => {
-                app.notice = Some((format!("Could not load preset: {error}"), true));
-                defaults()
-            }
-            None => defaults(),
-        };
-        app.replace_channels(configs);
+            ]);
+        }
         Ok(app)
     }
 
@@ -270,65 +271,60 @@ impl MixerApp {
                 self.reveal_channel = Some(id);
                 self.publish_channels();
             }
-            ui.menu_button("Factory presets", |ui| {
-                if ui
-                    .button("Drum Inputs (3 channels)")
-                    .on_hover_text("Replace the current mixer channels")
-                    .clicked()
-                {
-                    self.replace_channels(presets::drum_inputs());
-                    self.reveal_channel = self.channels.first().map(|channel| channel.id);
-                    self.notice = Some(("Drum Inputs preset loaded".into(), false));
-                    ui.close();
+            if let Some(library) = &self.library {
+                if let Some(action) = self.preset_editor.toolbar(ui, library) {
+                    self.preset_action(action);
                 }
-            });
+            } else {
+                ui.label("Saved presets unavailable");
+            }
+        });
+    }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hint = self.preset_path.as_ref().map_or_else(
-                    || "No user configuration directory is available".to_string(),
-                    |path| path.display().to_string(),
-                );
-                let load = ui
-                    .add_enabled(self.preset_path.is_some(), Button::new("Load preset"))
-                    .on_hover_text(&hint)
-                    .on_disabled_hover_text(&hint)
-                    .clicked();
-                let save = ui
-                    .add_enabled(self.preset_path.is_some(), Button::new("Save preset"))
-                    .on_hover_text(&hint)
-                    .on_disabled_hover_text(&hint)
-                    .clicked();
-                if let Some(path) = self.preset_path.as_deref() {
-                    if save {
-                        let configs: Vec<_> = self
-                            .channels
-                            .iter()
-                            .map(|channel| channel.config.clone())
-                            .collect();
-                        self.notice =
-                            Some(match presets::save(path, &configs, self.mixer_settings) {
-                                Ok(()) => ("Preset saved".into(), false),
-                                Err(error) => (format!("Could not save preset: {error}"), true),
-                            });
-                    }
-                    if load {
-                        match presets::load_default(path) {
-                            Ok(preset) => {
-                                self.mixer_settings = preset.mixer;
-                                self.audio.set_controls(preset.mixer);
-                                self.replace_channels(preset.channels);
-                                self.reveal_channel =
-                                    self.channels.first().map(|channel| channel.id);
-                                self.notice = Some(("Preset loaded".into(), false));
-                            }
-                            Err(error) => {
-                                self.notice =
-                                    Some((format!("Could not load preset: {error}"), true))
-                            }
-                        }
-                    }
-                }
-            });
+    fn restore_preset(&mut self, preset: presets::MixerPreset) {
+        self.mixer_settings = preset.mixer;
+        self.audio.set_controls(preset.mixer);
+        self.replace_channels(preset.channels);
+        self.reveal_channel = self.channels.first().map(|channel| channel.id);
+    }
+
+    fn preset_action(&mut self, action: ui::presets::Action) {
+        use ui::presets::Action;
+        let Some(library) = self.library.as_mut() else {
+            return;
+        };
+        let result = match action {
+            Action::Select(name) => library.select(&name).map(|preset| {
+                self.restore_preset(preset);
+                "Preset loaded"
+            }),
+            Action::Save { previous, name } => {
+                let preset = presets::MixerPreset {
+                    channels: self
+                        .channels
+                        .iter()
+                        .map(|channel| channel.config.clone())
+                        .collect(),
+                    mixer: self.mixer_settings,
+                };
+                library
+                    .save(&name, previous.as_deref(), preset)
+                    .map(|_| "Preset saved")
+            }
+            Action::Rename { previous, name } => {
+                library.rename(&previous, &name).map(|_| "Preset renamed")
+            }
+            Action::Delete(name) => library.delete(&name).map(|_| "Preset deleted"),
+        };
+        self.notice = Some(match result {
+            Ok(message) => {
+                self.preset_editor.close();
+                (message.into(), false)
+            }
+            Err(error) => {
+                self.preset_editor.error(error.to_string());
+                (format!("Preset error: {error}"), true)
+            }
         });
     }
 
@@ -634,6 +630,11 @@ impl eframe::App for MixerApp {
         self.effects(ui.ctx());
         self.routing(ui.ctx());
         self.spectrum(ui.ctx());
+        if let Some(library) = &self.library
+            && let Some(action) = self.preset_editor.show(ui.ctx(), library)
+        {
+            self.preset_action(action);
+        }
         if !self.channels.is_empty() || !self.backend.is_demo() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
