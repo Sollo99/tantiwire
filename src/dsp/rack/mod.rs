@@ -5,6 +5,8 @@ mod settings;
 
 pub use filter::{FILTERS, Response, max_frequency};
 pub use limiter::lookahead_samples;
+#[cfg(test)]
+pub use settings::EFFECTS;
 pub use settings::{Effect, RackControls, RackSettings, Stage};
 
 use dynamics::{Compressor, Gate};

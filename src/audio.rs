@@ -396,6 +396,52 @@ mod tests {
     use crate::mixer::MixerSettings;
 
     #[test]
+    #[ignore = "run in release mode to measure DSP block times"]
+    fn benchmark_demo_blocks() {
+        const BLOCKS: usize = 500;
+        for count in [1, 8, MAX_CHANNELS] {
+            let shared = MixerAudio::default();
+            let mut mix = MixProcessor::new();
+            let mut config = ChannelConfig::new("Test", Signal::WhiteNoise);
+            config.sends = [true, true];
+            for effect in crate::dsp::rack::EFFECTS {
+                config.rack.stage_mut(effect).enabled = true;
+            }
+            let mut tracks: Vec<_> = (0..count)
+                .map(|index| {
+                    let controls = Arc::new(ChannelAudio::new(index as u64 + 1));
+                    controls.set_controls(&config);
+                    controls.set_rack(&config.rack);
+                    Track {
+                        controls,
+                        input: DemoInput::new(SAMPLE_RATE, index as u32 + 1),
+                        processor: ChannelProcessor::new(),
+                        samples: Box::new([0.; BLOCK_SIZE]),
+                        meter: Meter::default(),
+                    }
+                })
+                .collect();
+            for _ in 0..20 {
+                process_demo_block(&mut tracks, &mut mix, &shared);
+            }
+            let mut times = [Duration::ZERO; BLOCKS];
+            for duration in &mut times {
+                let started = Instant::now();
+                process_demo_block(&mut tracks, &mut mix, &shared);
+                *duration = started.elapsed();
+            }
+            times.sort_unstable();
+            let late = times.iter().filter(|&&time| time > BLOCK_INTERVAL).count();
+            println!(
+                "{count} strips, {BLOCKS} blocks of {BLOCK_SIZE} frames at {SAMPLE_RATE} Hz, median {:?}, p95 {:?}, max {:?}, over {BLOCK_INTERVAL:?}: {late}",
+                times[BLOCKS / 2],
+                times[BLOCKS * 95 / 100 - 1],
+                times[BLOCKS - 1]
+            );
+        }
+    }
+
+    #[test]
     fn demo_samples_reach_post_gain_meters_and_mute() {
         let mut config = ChannelConfig::new("Tone", Signal::Sine440);
         let controls = Arc::new(ChannelAudio::default());
