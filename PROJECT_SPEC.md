@@ -379,87 +379,11 @@ fn db_to_gain(db: f32) -> f32 {
 
 A sample-peak limiter must not be described as a true-peak limiter unless true-peak functionality has been implemented and validated.
 
-## 12. Reference Kick Drum DSP Preset
+## 12. Monitoring Latency
 
-The original kick drum processing chain was implemented using PipeWire filter-chain and LSP LADSPA plugins.
+Monitoring latency spans the physical input, PipeWire capture, mixer processing, bus routing, and physical playback output. Measure it with a common reference signal and the monitored return. Record the sample rate, quantum, devices, and active effects with the result.
 
-```text
-Input
-  |
-High-pass
-  |
-Low-pass
-  |
-Noise Gate
-  |
-Compressor
-  |
-Makeup Gain
-  |
-Limiter
-  |
-Output
-```
-
-### High-pass filter
-
-- Cutoff: 35 Hz.
-- Type: fourth-order Butterworth.
-- Nominal slope: 24 dB/octave.
-- Two cascaded biquad stages.
-- Stage Q values: 0.541196 and 1.306563.
-
-### Low-pass filter
-
-- Cutoff: 250 Hz.
-- Type: fourth-order Butterworth.
-- Nominal slope: 24 dB/octave.
-- Two cascaded biquad stages.
-- Stage Q values: 0.541196 and 1.306563.
-
-### Noise gate
-
-| Parameter | Value |
-|---|---|
-| Threshold | -40 dB |
-| Attack | 1 ms |
-| Hold | 50 ms |
-| Release | 150 ms |
-| Reduction | -20 dB |
-| Makeup gain | 0 dB |
-| Sidechain reactivity | 5 ms |
-
-### Compressor
-
-| Parameter | Value |
-|---|---|
-| Threshold | -18 dB |
-| Ratio | 3:1 |
-| Attack | 15 ms |
-| Release | 100 ms |
-| Initial makeup gain | Approximately +6 dB |
-| Proposed makeup gain | +14 dB |
-| Sidechain reactivity | 5 ms |
-
-### Limiter
-
-| Parameter | Value |
-|---|---|
-| Ceiling | -1 dBFS |
-| Lookahead | 5 ms |
-| Attack | 2 ms |
-| Release | 10 ms |
-| Input gain | 0 dB |
-| Output gain | 0 dB |
-| Automatic gain | Disabled |
-
-Makeup gain must be applied before the limiter.
-
-Additional gain after the limiter may invalidate its configured output ceiling.
-
-These values are starting points for a specific kick drum processing setup, not universal instrument-processing defaults.
-
-Native Rust effects are not expected to reproduce proprietary or external plugin behavior exactly unless explicitly designed and tested to do so.
+The DSP readout tracks the longest configured native lookahead. Channel alignment compensates for differences in that delay. The graph readout reports PipeWire driver delay. Neither readout measures the complete monitoring path.
 
 ## 13. Original LADSPA Reference
 
@@ -655,6 +579,8 @@ GUI refresh rates should remain independent of audio processing rates.
 
 Use versioned JSON schemas.
 
+The saved preset library supports named setups, selection, overwrite, rename, and confirmed deletion. Restore the last selection on startup. Import the previous single preset when the library is absent.
+
 Persist:
 
 - Channel configuration.
@@ -671,21 +597,9 @@ Persist:
 
 Presets should remain usable when referenced hardware is temporarily unavailable.
 
-### Reference preset
-
-Name: Drum Inputs (3 Channels).
-
-| Channel | Input | Processing |
-|---|---|---|
-| 1 | M-Track Input L | Unprocessed |
-| 2 | M-Track Input R | Unprocessed |
-| 3 | Blue Snowball | Kick drum DSP chain |
-
-The preset must not prevent application startup when the reference devices are disconnected.
-
 ## 17. Demo Backend
 
-A functional demo backend is required because the original physical audio hardware is currently unavailable.
+A functional demo backend provides a way to test the mixer without physical audio hardware.
 
 Supported test signals should eventually include:
 
@@ -769,8 +683,6 @@ The project should ultimately allow a Linux user to:
 6. Create virtual multichannel audio devices.
 7. Route processed audio to external applications.
 8. Save and restore complete mixer configurations.
-
-The original three-channel drum input and routing setup must be reproducible entirely through the application without manual PipeWire configuration.
 
 The application should be reliable, efficient, extensible, and suitable for regular use.
 

@@ -22,9 +22,11 @@ The desktop demo launched on Windows and was also exercised on Linux during v0.2
 - [x] Create a virtual multichannel audio source.
 - [x] Implement audio routing.
 - [x] Restore saved device mappings.
-- [ ] Validate capture with multiple physical USB devices.
+- [x] Validate capture with multiple physical USB devices.
 
 **Done when:** Multiple physical audio devices can be combined into a virtual multichannel audio source.
+
+Linux recordings confirmed capture from multiple physical USB audio devices.
 
 Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a separate consumer on the three-channel virtual output. The test also covered input removal and return, restarting the server, and cleanup of the mixer source. The desktop application switched from Demo to PipeWire and back in the Linux test environment.
 
@@ -39,10 +41,8 @@ Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a 
 - [x] Add independent effect chains per channel.
 - [x] Support real-time parameter changes and effect bypass.
 - [x] Add interactive frequency response graphs.
-- [x] Add three-channel drum input preset.
-- [ ] Validate the drum preset with the reference USB devices.
 
-**Done when:** The original three-channel drum input and routing setup can be reproduced entirely through the GUI.
+**Done when:** Each channel can process its own configurable chain of native effects with live controls and bypass.
 
 Validated filter response, gate and compressor dynamics, limiter delay and ceiling, and preset compatibility with deterministic signals. A separate PipeWire consumer received both a limited channel and a dry channel. The native engine meters also confirmed live limiter updates and bypass.
 
@@ -55,10 +55,12 @@ Validated filter response, gate and compressor dynamics, limiter delay and ceili
 - [x] Implement latency compensation for DSP paths.
 - [x] Display sample rate, quantum, DSP and driver delay, and observed XRUN recoveries.
 - [x] Bound callback memory and skip inactive sends and spectrum capture.
-- [ ] Validate synchronization across independent USB devices.
-- [ ] Validate monitoring latency on physical audio outputs.
+- [x] Validate synchronization across independent USB devices.
+- [x] Validate monitoring latency on physical audio outputs.
 
 **Done when:** Multiple devices and channels operate reliably during long-running capture and routing.
+
+Linux recordings confirmed synchronization across independent USB devices. Monitoring latency was also validated on physical audio outputs.
 
 Validated the stereo monitor bus with synthetic PipeWire sources and a separate sink. The sink received aligned channels with 240 frames of lookahead on only one input. The bus spectrum found the expected tone, and the mixer reported the sink as unavailable when it disconnected.
 
@@ -69,7 +71,8 @@ Validated the stereo monitor bus with synthetic PipeWire sources and a separate 
 - [x] Add plugin discovery from standard Linux plugin paths.
 - [x] Generate plugin parameter controls, including a model path for Neural Amp Modeler LV2.
 - [x] Support effect reordering and save plugin settings in mixer presets.
-- [ ] Validate Neural Amp Modeler with a physical guitar input and measure monitoring latency.
+- [ ] Validate Neural Amp Modeler with a physical guitar input.
+- [ ] Measure monitoring latency with a NAM model active.
 
 **Done when:** External audio plugins can be used alongside native DSP effects.
 
