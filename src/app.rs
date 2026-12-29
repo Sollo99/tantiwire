@@ -745,20 +745,29 @@ impl eframe::App for MixerApp {
 mod tests {
     use super::*;
 
+    fn test_app() -> MixerApp {
+        let dir = tempfile::tempdir().unwrap();
+        let library = presets::Library::open_at(dir.path().join("presets.json"), None);
+        MixerApp::with_library(library).unwrap()
+    }
+
     #[test]
     fn shortcuts_respect_channel_limits_and_keyboard_focus() {
         let ctx = egui::Context::default();
-        let mut app = MixerApp::new().unwrap();
+        let mut app = test_app();
         app.replace_channels(vec![ChannelConfig::new("Voice", Signal::Sine440)]);
         let press = |app: &mut MixerApp, key| {
             let input = egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::CTRL,
-                }],
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::CTRL,
+                    })
+                    .collect(),
                 ..Default::default()
             };
             let _ = ctx.run_ui(input, |ui| {
@@ -768,6 +777,11 @@ mod tests {
         };
         press(&mut app, Key::N);
         assert_eq!(app.channels.len(), 2);
+        assert!(!app.expert);
+        press(&mut app, Key::Num2);
+        press(&mut app, Key::P);
+        assert!(app.effects_channel.is_none() && !app.spectrum_open);
+        app.set_expert(true);
         press(&mut app, Key::Num2);
         assert_eq!(app.effects_channel, Some(app.channels[1].id));
         press(&mut app, Key::Num9);
@@ -775,6 +789,16 @@ mod tests {
         press(&mut app, Key::R);
         press(&mut app, Key::P);
         assert!(app.routing_open && app.spectrum_open);
+        app.channels[0].config.invert_polarity = true;
+        app.channels[0].config.sends[1] = true;
+        let config = app.channels[0].config.clone();
+        let audio = Arc::clone(&app.channels[0].audio);
+        app.audio.spectrum.select(channel_tap(app.channels[0].id));
+        app.set_expert(false);
+        assert_eq!(app.audio.spectrum.selection(), 0);
+        assert!(app.effects_channel.is_none() && !app.spectrum_open && app.routing_open);
+        assert!(Arc::ptr_eq(&app.channels[0].audio, &audio));
+        assert_eq!(app.channels[0].config, config);
         let _ = ctx.run_ui(Default::default(), |ui| {
             ui.text_edit_singleline(&mut app.channels[0].config.name)
                 .request_focus();
@@ -790,9 +814,93 @@ mod tests {
     }
 
     #[test]
+    fn startup_uses_the_build_backend() {
+        let app = test_app();
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                app.backend.is_demo(),
+                cfg!(debug_assertions) && LINUX_DEV_DEMO
+            );
+            if !app.backend.is_demo() {
+                assert!(
+                    app.channels
+                        .iter()
+                        .all(|channel| channel.config.input.is_none())
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(app.backend.is_demo());
+    }
+
+    #[test]
+    fn views_show_their_controls_at_the_minimum_window_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = presets::Library::open_at(dir.path().join("presets.json"), None).unwrap();
+        library
+            .save(
+                "Studio mix",
+                None,
+                presets::MixerPreset {
+                    channels: vec![ChannelConfig::new("Voice", Signal::Sine440)],
+                    mixer: MixerSettings::default(),
+                },
+            )
+            .unwrap();
+        let mut app = MixerApp::with_library(Ok(library)).unwrap();
+        assert_eq!(app.channels[0].config.name, "Voice");
+        for size in [egui::vec2(550., 450.), egui::vec2(880., 610.)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(ui::visuals());
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for expert in [false, true] {
+                app.set_expert(expert);
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| app.draw(ui));
+                let labels: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| {
+                        if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                            Some((text.galley.text(), text.visual_bounding_rect()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let visible = |name: &str| {
+                    labels
+                        .iter()
+                        .any(|(text, rect)| text.starts_with(name) && screen.contains_rect(*rect))
+                };
+                for label in [
+                    "Easy",
+                    "Expert",
+                    "+ Add channel",
+                    "Save preset",
+                    "Mute",
+                    "Solo",
+                    "Voice",
+                ] {
+                    assert!(visible(label), "{size:?} {label}: {labels:?}");
+                }
+                for label in ["Routing", "Spectrum", "Invert", "Effects", "Remove"] {
+                    assert_eq!(visible(label), expert, "{size:?} {label}: {labels:?}");
+                }
+                assert_eq!(visible("Monitor"), !expert);
+                assert!(!visible("Demo"));
+            }
+        }
+    }
+
+    #[test]
     fn toolbar_leaves_room_for_mixer_channels() {
         let ctx = egui::Context::default();
-        let mut app = MixerApp::new().unwrap();
+        let mut app = test_app();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -806,7 +914,7 @@ mod tests {
                 .frame(Frame::new().inner_margin(16))
                 .show_inside(ui, |ui| app.header(ui));
             assert!(
-                panel.response.rect.height() < 170.,
+                panel.response.rect.height() < 78.,
                 "{:?}",
                 panel.response.rect
             );

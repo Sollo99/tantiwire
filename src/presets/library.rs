@@ -26,7 +26,7 @@ impl Library {
         Self::open_at(path.with_file_name("presets.json"), legacy.as_deref())
     }
 
-    pub(super) fn open_at(path: PathBuf, legacy: Option<&Path>) -> io::Result<Self> {
+    pub(crate) fn open_at(path: PathBuf, legacy: Option<&Path>) -> io::Result<Self> {
         let original = read_library(&path)?;
         let data = if let Some(bytes) = &original {
             let data: Collection = serde_json::from_slice(bytes).map_err(invalid)?;
