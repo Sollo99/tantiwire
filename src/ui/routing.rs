@@ -16,11 +16,21 @@ use super::{ACCENT, BACKGROUND, MUTED_TEXT, WARNING};
 #[cfg(target_os = "linux")]
 use crate::backend::pipewire::{RouteState, StereoSink};
 
-pub fn bus_controls(ui: &mut Ui, mixer: &mut MixerSettings, audio: &MixerAudio) {
-    ui.checkbox(&mut mixer.align_latency, "Align channel latency")
-        .on_hover_text("Delay shorter paths to match the longest active DSP path.");
+pub fn bus_controls(
+    ui: &mut Ui,
+    mixer: &mut MixerSettings,
+    audio: &MixerAudio,
+    monitor_only: Option<usize>,
+) {
+    if monitor_only.is_none() {
+        ui.checkbox(&mut mixer.align_latency, "Align channel latency")
+            .on_hover_text("Delay shorter paths to match the longest active DSP path.");
+    }
     ui.horizontal_wrapped(|ui| {
         for (index, name) in BUS_NAMES.into_iter().enumerate() {
+            if monitor_only.is_some_and(|bus| bus != index) {
+                continue;
+            }
             ui.push_id(index, |ui| {
                 let peak = gain_to_db(audio.bus_levels(index).peak);
                 let color = if peak >= 0. { WARNING } else { ACCENT };
@@ -41,21 +51,22 @@ pub fn bus_controls(ui: &mut Ui, mixer: &mut MixerSettings, audio: &MixerAudio) 
                 };
                 ui.label(RichText::new(label).monospace().color(color));
             });
-            ui.separator();
         }
     });
+}
+
+pub fn monitor_row(ui: &mut Ui, config: &mut ChannelConfig, bus: usize) {
+    let label = channel_name(ui, config);
+    ui.checkbox(&mut config.sends[bus], "")
+        .labelled_by(label)
+        .on_hover_text(BUS_NAMES[bus]);
+    ui.end_row();
 }
 
 pub fn route_row(ui: &mut Ui, config: &mut ChannelConfig, source: &str, index: usize) {
     ui.add_sized([160., 19.], egui::Label::new(source).truncate())
         .on_hover_text(source);
-    let name = if config.name.is_empty() {
-        "Untitled channel"
-    } else {
-        &config.name
-    };
-    ui.add_sized([125., 19.], egui::Label::new(name).truncate())
-        .on_hover_text(name);
+    channel_name(ui, config);
     ui.label(RichText::new(format!("Out {}", index + 1)).monospace());
     for (bus, send) in config.sends.iter_mut().enumerate() {
         ui.checkbox(send, "").on_hover_text(BUS_NAMES[bus]);
@@ -92,6 +103,29 @@ pub fn route_row(ui: &mut Ui, config: &mut ChannelConfig, source: &str, index: u
     ui.end_row();
 }
 
+fn channel_name(ui: &mut Ui, config: &ChannelConfig) -> egui::Id {
+    let name = if config.name.is_empty() {
+        "Untitled channel"
+    } else {
+        &config.name
+    };
+    ui.add_sized([125., 19.], egui::Label::new(name).truncate())
+        .on_hover_text(name)
+        .id
+}
+
+pub fn select_bus(ui: &mut Ui, bus: &mut usize) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt("monitor_bus")
+        .selected_text(BUS_NAMES[*bus])
+        .show_ui(ui, |ui| {
+            for (index, name) in BUS_NAMES.into_iter().enumerate() {
+                changed |= ui.selectable_value(bus, index, name).changed();
+            }
+        });
+    changed
+}
+
 #[cfg(target_os = "linux")]
 pub fn monitor(
     ui: &mut Ui,
@@ -115,13 +149,7 @@ pub fn monitor(
     );
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_id_salt("monitor_bus")
-            .selected_text(BUS_NAMES[*bus])
-            .show_ui(ui, |ui| {
-                for (index, name) in BUS_NAMES.into_iter().enumerate() {
-                    changed |= ui.selectable_value(bus, index, name).changed();
-                }
-            });
+        changed |= select_bus(ui, bus);
         egui::ComboBox::from_id_salt("monitor_sink")
             .width(190.)
             .truncate()

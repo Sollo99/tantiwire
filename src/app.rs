@@ -65,7 +65,6 @@ pub struct MixerApp {
     spectrum_open: bool,
     spectrum_tap: u64,
     spectrum_analyzer: Option<Analyzer>,
-    #[cfg(target_os = "linux")]
     monitor_bus: usize,
     #[cfg(target_os = "linux")]
     monitor_sink: Option<String>,
@@ -97,7 +96,6 @@ impl MixerApp {
             spectrum_open: false,
             spectrum_tap: 0,
             spectrum_analyzer: None,
-            #[cfg(target_os = "linux")]
             monitor_bus: 0,
             #[cfg(target_os = "linux")]
             monitor_sink: None,
@@ -560,58 +558,81 @@ impl MixerApp {
         let demo = self.backend.is_demo();
         let old_settings = self.mixer_settings;
         let mut publish = false;
-        egui::Window::new("Routing")
-            .default_width(650.)
+        let bus = &mut self.monitor_bus;
+        let title = if self.expert { "Routing" } else { "Monitor" };
+        egui::Window::new(title)
+            .id(egui::Id::new("routing"))
+            .default_width(if self.expert { 650. } else { 360. })
+            .vscroll(true)
             .open(&mut self.routing_open)
             .show(ctx, |ui| {
-                ui::routing::bus_controls(ui, &mut self.mixer_settings, &self.audio);
                 #[cfg(target_os = "linux")]
                 if let Some(snapshot) = &snapshot {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!(
-                            "{} devices · {} inputs",
-                            snapshot.devices,
-                            snapshot.inputs.len()
-                        ));
-                        ui.label(
-                            snapshot
-                                .source_channels
-                                .map_or("Virtual source unavailable".into(), |count| {
-                                    format!("{APP_NAME} · {count} outputs")
-                                }),
-                        );
-                    });
+                    if self.expert {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} devices · {} inputs",
+                                snapshot.devices,
+                                snapshot.inputs.len()
+                            ));
+                            ui.label(
+                                snapshot
+                                    .source_channels
+                                    .map_or("Virtual source unavailable".into(), |count| {
+                                        format!("{APP_NAME} · {count} outputs")
+                                    }),
+                            );
+                        });
+                    }
                     publish |= ui::routing::monitor(
                         ui,
-                        &mut self.monitor_bus,
+                        bus,
                         &mut self.monitor_sink,
                         &snapshot.sinks,
                         &snapshot.monitor,
                     );
                 }
+                if demo && !self.expert {
+                    ui::routing::select_bus(ui, bus);
+                }
+                ui::routing::bus_controls(
+                    ui,
+                    &mut self.mixer_settings,
+                    &self.audio,
+                    (!self.expert).then_some(*bus),
+                );
                 ui.separator();
                 ScrollArea::both().max_height(390.).show(ui, |ui| {
                     egui::Grid::new("routing_matrix")
                         .striped(true)
                         .show(ui, |ui| {
-                            for label in ["Input", "Channel", "Direct", "Bus A", "Bus B", "Bus pan"]
-                            {
-                                ui.label(RichText::new(label).strong());
+                            if self.expert {
+                                for label in
+                                    ["Input", "Channel", "Direct", "Bus A", "Bus B", "Bus pan"]
+                                {
+                                    ui.label(RichText::new(label).strong());
+                                }
+                            } else {
+                                ui.label("Channel");
+                                ui.label(BUS_NAMES[*bus]);
                             }
                             ui.end_row();
                             for (index, channel) in self.channels.iter_mut().enumerate() {
                                 let config = &mut channel.config;
-                                let source = if demo {
-                                    config.signal.label().into()
-                                } else {
-                                    config.input.as_ref().map_or("Unassigned".into(), |key| {
-                                        format!("{} / {}", key.node, key.port)
-                                    })
-                                };
                                 let sends = config.sends;
                                 let pan = config.pan;
-                                ui::routing::route_row(ui, config, &source, index);
+                                if self.expert {
+                                    let source = if demo {
+                                        config.signal.label().into()
+                                    } else {
+                                        config.input.as_ref().map_or("Unassigned".into(), |key| {
+                                            format!("{} / {}", key.node, key.port)
+                                        })
+                                    };
+                                    ui::routing::route_row(ui, config, &source, index);
+                                } else {
+                                    ui::routing::monitor_row(ui, config, *bus);
+                                }
                                 if config.sends != sends || config.pan != pan {
                                     channel.audio.set_controls(config);
                                     publish |= config.sends != sends;
