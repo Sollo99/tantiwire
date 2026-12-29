@@ -37,7 +37,7 @@ impl Editor {
     ) -> Option<Vec<PluginSettings>> {
         ui.heading("External plugins");
         if demo {
-            ui.label("Switch to PipeWire to hear external plugins.");
+            ui.label("External plugins require a live PipeWire session.");
         }
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished) {
             self.catalog = Some(

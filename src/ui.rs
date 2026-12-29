@@ -24,7 +24,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(94, 228, 206);
 pub const MUTED_TEXT: Color32 = Color32::from_rgb(157, 176, 184);
 pub const WARNING: Color32 = Color32::from_rgb(255, 117, 111);
 const BORDER: Color32 = Color32::from_rgb(46, 60, 66);
-const STRIP_WIDTH: f32 = 170.0;
+const STRIP_WIDTH: f32 = 174.0;
 const METER_FLOOR: f32 = -60.0;
 
 pub fn visuals() -> Visuals {
@@ -66,56 +66,61 @@ pub fn channel_strip(
     index: usize,
     count: usize,
     input: InputOptions<'_>,
+    expert: bool,
 ) -> InnerResponse<Option<ChannelAction>> {
     Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
         .inner_margin(12)
-        .corner_radius(10)
+        .corner_radius(6)
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(STRIP_WIDTH);
                 let mut action = None;
                 let channel_label = ui
                     .horizontal(|ui| {
-                        let channel_label = ui.label(
-                            RichText::new(format!("CH {:02}", index + 1))
+                        let label = ui.label(
+                            RichText::new(format!("{:02}", index + 1))
                                 .monospace()
-                                .color(ACCENT),
+                                .color(MUTED_TEXT),
                         );
-                        let channel_label = channel_label.id;
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled(index + 1 < count, Button::new(">"))
-                                .labelled_by(channel_label)
-                                .on_hover_text("Move channel right")
-                                .clicked()
-                            {
-                                action = Some(ChannelAction::MoveRight);
-                            }
-                            if ui
-                                .add_enabled(index > 0, Button::new("<"))
-                                .labelled_by(channel_label)
-                                .on_hover_text("Move channel left")
-                                .clicked()
-                            {
-                                action = Some(ChannelAction::MoveLeft);
-                            }
-                        });
-                        channel_label
+                        let name_width = if expert {
+                            STRIP_WIDTH - 82.
+                        } else {
+                            STRIP_WIDTH - 26.
+                        };
+                        ui.add(
+                            TextEdit::singleline(&mut config.name)
+                                .desired_width(name_width)
+                                .char_limit(MAX_NAME_LENGTH)
+                                .frame(Frame::NONE)
+                                .hint_text("Channel name"),
+                        )
+                        .labelled_by(label.id)
+                        .on_hover_text("Channel name");
+                        if expert {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(index + 1 < count, Button::new(">"))
+                                    .labelled_by(label.id)
+                                    .on_hover_text("Move channel right")
+                                    .clicked()
+                                {
+                                    action = Some(ChannelAction::MoveRight);
+                                }
+                                if ui
+                                    .add_enabled(index > 0, Button::new("<"))
+                                    .labelled_by(label.id)
+                                    .on_hover_text("Move channel left")
+                                    .clicked()
+                                {
+                                    action = Some(ChannelAction::MoveLeft);
+                                }
+                            });
+                        }
+                        label.id
                     })
                     .inner;
-                ui.add_space(5.0);
-                ui.add(
-                    TextEdit::singleline(&mut config.name)
-                        .desired_width(STRIP_WIDTH)
-                        .char_limit(MAX_NAME_LENGTH)
-                        .hint_text("Channel name"),
-                )
-                .labelled_by(channel_label)
-                .on_hover_text("Channel name");
-                ui.add_space(6.0);
-                let input_label = ui.label(RichText::new("INPUT").small().color(MUTED_TEXT));
+                ui.add_space(4.0);
                 let previous_signal = config.signal;
                 match input {
                     InputOptions::Demo(signals) => {
@@ -128,38 +133,40 @@ pub fn channel_strip(
                                 }
                             })
                             .response
-                            .labelled_by(input_label.id)
-                            .labelled_by(channel_label);
+                            .labelled_by(channel_label)
+                            .on_hover_text("Test input");
                     }
                     #[cfg(target_os = "linux")]
                     InputOptions::PipeWire { available, state } => {
-                        if pipewire_input(ui, config, available, state, input_label.id) {
+                        if pipewire_input(ui, config, available, state, channel_label, expert) {
                             action = Some(ChannelAction::RouteChanged);
                         }
                     }
                 }
-                ui.add_space(10.0);
-                ui.separator();
+                ui.add_space(12.0);
                 let levels = audio.levels();
                 let mut gain_changed = false;
+                let height =
+                    (ui.available_height() - if expert { 130. } else { 86. }).clamp(150., 360.);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(104.0);
-                        ui.label(RichText::new("LEVEL / dBFS").small().color(MUTED_TEXT));
-                        meter(ui, levels);
+                        ui.label(RichText::new("dBFS").small().color(MUTED_TEXT));
+                        meter(ui, levels, height);
                     });
                     ui.vertical_centered(|ui| {
                         ui.set_width(58.0);
                         let gain_label = ui.label(RichText::new("GAIN").small().color(MUTED_TEXT));
-                        ui.spacing_mut().slider_width = 156.0;
+                        ui.spacing_mut().slider_width = height;
                         let thickness = ui
                             .text_style_height(&egui::TextStyle::Body)
                             .max(ui.spacing().interact_size.y);
                         gain_changed = ui
                             .add_sized(
-                                [thickness, 156.0],
+                                [thickness, height],
                                 Slider::new(&mut config.gain_db, MIN_GAIN_DB..=MAX_GAIN_DB)
                                     .vertical()
+                                    .trailing_fill(true)
                                     .fixed_decimals(1)
                                     .show_value(false),
                             )
@@ -175,74 +182,80 @@ pub fn channel_strip(
                     });
                 });
                 ui.add_space(8.0);
-                let mute = ui
-                    .add_sized(
-                        [STRIP_WIDTH, 26.0],
-                        Button::selectable(
-                            config.muted,
-                            if config.muted { "Muted" } else { "Mute" },
-                        )
-                        .frame_when_inactive(true),
-                    )
-                    .labelled_by(channel_label)
-                    .clicked();
-                if mute {
-                    config.muted = !config.muted;
-                }
                 let mut strip_changed = false;
                 ui.horizontal(|ui| {
+                    let width = (STRIP_WIDTH - ui.spacing().item_spacing.x) / 2.;
+                    let mute = if config.muted {
+                        RichText::new("Muted").color(WARNING)
+                    } else {
+                        RichText::new("Mute")
+                    };
                     if ui
-                        .add(Button::selectable(config.solo, "Solo").frame_when_inactive(true))
+                        .add_sized(
+                            [width, 28.],
+                            Button::selectable(config.muted, mute).frame_when_inactive(true),
+                        )
+                        .labelled_by(channel_label)
+                        .clicked()
+                    {
+                        config.muted = !config.muted;
+                        strip_changed = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [width, 28.],
+                            Button::selectable(config.solo, "Solo").frame_when_inactive(true),
+                        )
                         .labelled_by(channel_label)
                         .clicked()
                     {
                         config.solo = !config.solo;
                         strip_changed = true;
                     }
-                    if ui
-                        .add(
-                            Button::selectable(config.invert_polarity, "Invert")
-                                .frame_when_inactive(true),
-                        )
-                        .labelled_by(channel_label)
-                        .on_hover_text("Invert input polarity")
-                        .clicked()
-                    {
-                        config.invert_polarity = !config.invert_polarity;
-                        strip_changed = true;
-                    }
                 });
-                if gain_changed || mute || strip_changed || previous_signal != config.signal {
+                if expert {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                Button::selectable(config.invert_polarity, "Invert")
+                                    .frame_when_inactive(true),
+                            )
+                            .labelled_by(channel_label)
+                            .on_hover_text("Invert input polarity")
+                            .clicked()
+                        {
+                            config.invert_polarity = !config.invert_polarity;
+                            strip_changed = true;
+                        }
+                        let label = if config.rack.bypass {
+                            "FX bypassed".to_owned()
+                        } else {
+                            format!("Effects ({})", config.rack.enabled_count())
+                        };
+                        let effects = ui.button(label).labelled_by(channel_label);
+                        let effects = if index < 9 {
+                            effects.on_hover_text(format!("Channel effects (Ctrl+{})", index + 1))
+                        } else {
+                            effects
+                        };
+                        if effects.clicked() {
+                            action = Some(ChannelAction::Effects);
+                        }
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Remove").small().color(MUTED_TEXT))
+                                    .frame(false),
+                            )
+                            .labelled_by(channel_label)
+                            .clicked()
+                        {
+                            action = Some(ChannelAction::Remove);
+                        }
+                    });
+                }
+                if gain_changed || strip_changed || previous_signal != config.signal {
                     audio.set_controls(config);
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let label = if config.rack.bypass {
-                        "FX bypassed".to_owned()
-                    } else {
-                        format!("Effects ({})", config.rack.enabled_count())
-                    };
-                    let effects = ui.button(label).labelled_by(channel_label);
-                    let effects = if index < 9 {
-                        effects.on_hover_text(format!("Channel effects (Ctrl+{})", index + 1))
-                    } else {
-                        effects
-                    };
-                    if effects.clicked() {
-                        action = Some(ChannelAction::Effects);
-                    }
-                    if ui
-                        .add_sized(
-                            [70.0, 20.0],
-                            Button::new(RichText::new("Remove").small().color(MUTED_TEXT))
-                                .frame(false),
-                        )
-                        .labelled_by(channel_label)
-                        .clicked()
-                    {
-                        action = Some(ChannelAction::Remove);
-                    }
-                });
                 action
             })
             .inner
@@ -256,6 +269,7 @@ fn pipewire_input(
     available: &[InputPort],
     state: Option<&RouteState>,
     input_label: egui::Id,
+    expert: bool,
 ) -> bool {
     let label = config.input.as_ref().map_or_else(
         || "No input".into(),
@@ -297,6 +311,10 @@ fn pipewire_input(
         .response
         .labelled_by(input_label)
         .on_hover_text(label);
+    if !expert && (config.input.is_none() || matches!(state, Some(RouteState::Linked)) && !changed)
+    {
+        return changed;
+    }
     let (message, color) = match state {
         _ if config.input.is_none() => ("Unassigned", MUTED_TEXT),
         Some(RouteState::Linked) if !changed => ("Linked to virtual source", ACCENT),
@@ -317,10 +335,10 @@ fn pipewire_input(
     changed
 }
 
-fn meter(ui: &mut Ui, levels: Levels) {
+fn meter(ui: &mut Ui, levels: Levels, height: f32) {
     let peak = gain_to_db(levels.peak);
     let rms = gain_to_db(levels.rms);
-    let (rect, _) = ui.allocate_exact_size(vec2(92.0, 156.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(96.0, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         paint_meter(ui, rect, peak, rms);
     }
@@ -351,8 +369,8 @@ fn paint_meter(ui: &Ui, rect: Rect, peak: f32, rms: f32) {
         );
     }
 
-    for (x, value) in [(rect.left() + 40.0, peak), (rect.left() + 62.0, rms)] {
-        let width = 14.0;
+    for (x, value) in [(rect.left() + 40.0, peak), (rect.left() + 66.0, rms)] {
+        let width = 18.0;
         painter.rect_filled(
             Rect::from_min_max(pos2(x, rect.top()), pos2(x + width, rect.bottom())),
             2,
@@ -413,6 +431,7 @@ mod tests {
                                     index,
                                     3,
                                     InputOptions::Demo(&Signal::ALL),
+                                    true,
                                 )
                                 .response
                                 .rect

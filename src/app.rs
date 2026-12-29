@@ -1,8 +1,7 @@
 use std::{io, sync::Arc, time::Duration};
 
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Frame, Key, Layout, Modifiers, Panel, RichText, ScrollArea,
-    Ui,
+    self, Button, CentralPanel, Frame, Key, Modifiers, Panel, RichText, ScrollArea, Ui,
 };
 
 use crate::{
@@ -20,6 +19,10 @@ use crate::{
 #[cfg(target_os = "linux")]
 use crate::backend::pipewire;
 
+// Local development only. Linux release builds always start PipeWire.
+#[cfg(target_os = "linux")]
+const LINUX_DEV_DEMO: bool = false;
+
 struct Channel {
     id: u64,
     config: ChannelConfig,
@@ -33,6 +36,14 @@ enum Backend {
 }
 
 impl Backend {
+    fn start(audio: Arc<MixerAudio>) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        if !cfg!(debug_assertions) || !LINUX_DEV_DEMO {
+            return pipewire::Engine::start(audio).map(Self::PipeWire);
+        }
+        Engine::start(audio).map(Self::Demo)
+    }
+
     fn is_demo(&self) -> bool {
         matches!(self, Self::Demo(_))
     }
@@ -40,6 +51,7 @@ impl Backend {
 
 pub struct MixerApp {
     backend: Backend,
+    expert: bool,
     channels: Vec<Channel>,
     next_id: u64,
     reveal_channel: Option<u64>,
@@ -64,9 +76,14 @@ pub struct MixerApp {
 
 impl MixerApp {
     pub fn new() -> io::Result<Self> {
+        Self::with_library(presets::Library::open())
+    }
+
+    fn with_library(library: io::Result<presets::Library>) -> io::Result<Self> {
         let audio = Arc::new(MixerAudio::default());
         let mut app = Self {
-            backend: Backend::Demo(Engine::start(Arc::clone(&audio))?),
+            backend: Backend::start(Arc::clone(&audio))?,
+            expert: false,
             channels: Vec::new(),
             next_id: 1,
             reveal_channel: None,
@@ -88,7 +105,7 @@ impl MixerApp {
             preset_editor: ui::presets::Editor::default(),
             notice: None,
         };
-        match presets::Library::open() {
+        match library {
             Ok(library) => app.library = Some(library),
             Err(error) => {
                 app.notice = Some((format!("Could not open saved presets: {error}"), true))
@@ -101,11 +118,16 @@ impl MixerApp {
             .cloned()
         {
             app.restore_preset(preset);
-        } else {
+        } else if app.backend.is_demo() {
             app.replace_channels(vec![
                 ChannelConfig::new("Reference tone", Signal::Sine440),
                 ChannelConfig::new("Low tone", Signal::Sine110),
                 ChannelConfig::new("Noise floor", Signal::WhiteNoise),
+            ]);
+        } else {
+            app.replace_channels(vec![
+                ChannelConfig::new("Channel 1", Signal::default()),
+                ChannelConfig::new("Channel 2", Signal::default()),
             ]);
         }
         Ok(app)
@@ -156,36 +178,6 @@ impl MixerApp {
                     buses,
                     monitor,
                 });
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn switch_backend(&mut self, demo: bool) {
-        if self.backend.is_demo() == demo {
-            return;
-        }
-        let audio = Arc::new(MixerAudio::default());
-        audio.set_controls(self.mixer_settings);
-        let backend = if demo {
-            Engine::start(Arc::clone(&audio)).map(Backend::Demo)
-        } else {
-            pipewire::Engine::start(Arc::clone(&audio)).map(Backend::PipeWire)
-        };
-        match backend {
-            Ok(backend) => {
-                self.backend = backend;
-                self.audio = audio;
-                self.spectrum_analyzer = None;
-                self.monitor_sink = None;
-                for channel in &self.channels {
-                    channel.audio.publish_levels(Default::default());
-                }
-                self.publish_channels();
-                self.notice = None;
-            }
-            Err(error) => {
-                self.notice = Some((format!("Could not start audio backend: {error}"), true))
             }
         }
     }
@@ -248,8 +240,8 @@ impl MixerApp {
                 }
             }
             Some(Key::R) => self.routing_open = !self.routing_open,
-            Some(Key::P) => self.spectrum_open = !self.spectrum_open,
-            Some(key) => {
+            Some(Key::P) if self.expert => self.spectrum_open = !self.spectrum_open,
+            Some(key) if self.expert => {
                 let numbers = [
                     Key::Num1,
                     Key::Num2,
@@ -265,87 +257,108 @@ impl MixerApp {
                     self.open_effects(index);
                 }
             }
-            None => {}
+            _ => {}
+        }
+    }
+
+    fn set_expert(&mut self, expert: bool) {
+        self.expert = expert;
+        if !expert {
+            self.effects_channel = None;
+            self.spectrum_open = false;
+            self.spectrum_analyzer = None;
+            self.audio.spectrum.select(0);
         }
     }
 
     fn header(&mut self, ui: &mut Ui) {
-        let demo = self.backend.is_demo();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(APP_NAME).size(24.0).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(if demo { "DEMO MODE" } else { "PIPEWIRE" })
-                        .monospace()
-                        .strong()
-                        .color(ui::ACCENT),
-                );
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        Button::selectable(self.spectrum_open, "Spectrum")
-                            .frame_when_inactive(true),
-                    )
-                    .on_hover_text("Toggle spectrum (Ctrl+P)")
-                    .clicked()
-                {
-                    self.spectrum_open = !self.spectrum_open;
+        let narrow = ui.available_width() < 740.;
+        ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(APP_NAME).size(20.0).strong());
+                ui.add_space(8.0);
+                if ui.selectable_label(!self.expert, "Easy").clicked() {
+                    self.set_expert(false);
                 }
+                if ui.selectable_label(self.expert, "Expert").clicked() {
+                    self.set_expert(true);
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let routing = if self.expert { "Routing" } else { "Monitor" };
                 if ui
-                    .add(Button::selectable(self.routing_open, "Routing").frame_when_inactive(true))
-                    .on_hover_text("Toggle routing (Ctrl+R)")
+                    .add(Button::selectable(self.routing_open, routing).frame_when_inactive(true))
+                    .on_hover_text(format!("{routing} (Ctrl+R)"))
                     .clicked()
                 {
                     self.routing_open = !self.routing_open;
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    #[cfg(target_os = "linux")]
-                    {
-                        let mut use_demo = demo;
-                        ui.selectable_value(&mut use_demo, true, "Demo");
-                        ui.selectable_value(&mut use_demo, false, "PipeWire");
-                        self.switch_backend(use_demo);
-                        if let Backend::PipeWire(engine) = &self.backend {
-                            let snapshot = engine.snapshot();
-                            let color = if snapshot.connected {
-                                ui::MUTED_TEXT
-                            } else {
-                                ui::WARNING
-                            };
-                            ui.add(
-                                egui::Label::new(RichText::new(&snapshot.message).color(color))
-                                    .truncate(),
-                            )
-                            .on_hover_text(&snapshot.message);
-                        }
+                if self.expert
+                    && ui
+                        .add(
+                            Button::selectable(self.spectrum_open, "Spectrum")
+                                .frame_when_inactive(true),
+                        )
+                        .on_hover_text("Toggle spectrum (Ctrl+P)")
+                        .clicked()
+                {
+                    self.spectrum_open = !self.spectrum_open;
+                }
+            });
+            if narrow {
+                ui.end_row();
+            } else {
+                ui.add_space(10.0);
+            }
+            ui.horizontal(|ui| {
+                let add = Button::new(RichText::new("+ Add channel").color(ui::ACCENT));
+                if ui
+                    .add_enabled(self.channels.len() < MAX_CHANNELS, add)
+                    .on_hover_text("Add channel (Ctrl+N)")
+                    .on_disabled_hover_text(format!("Limit: {MAX_CHANNELS} channels"))
+                    .clicked()
+                {
+                    self.add_channel();
+                }
+                if let Some(library) = &self.library {
+                    if let Some(action) = self.preset_editor.toolbar(ui, library) {
+                        self.preset_action(action);
                     }
-                    if self.backend.is_demo() {
-                        ui.label(RichText::new("Synthetic inputs").color(ui::MUTED_TEXT));
-                    }
-                });
+                } else {
+                    ui.label("Saved presets unavailable");
+                }
             });
         });
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let add = Button::new(RichText::new("+ Add channel").color(ui::ACCENT))
-                .min_size(egui::vec2(108.0, 28.0));
-            if ui
-                .add_enabled(self.channels.len() < MAX_CHANNELS, add)
-                .on_hover_text("Add channel (Ctrl+N)")
-                .on_disabled_hover_text(format!("Limit: {MAX_CHANNELS} channels"))
-                .clicked()
-            {
-                self.add_channel();
+    }
+
+    fn status(&self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if self.backend.is_demo() {
+                ui.colored_label(ui::MUTED_TEXT, "Test inputs");
             }
-            if let Some(library) = &self.library {
-                if let Some(action) = self.preset_editor.toolbar(ui, library) {
-                    self.preset_action(action);
-                }
-            } else {
-                ui.label("Saved presets unavailable");
+            #[cfg(target_os = "linux")]
+            if let Backend::PipeWire(engine) = &self.backend {
+                let snapshot = engine.snapshot();
+                let color = if snapshot.connected {
+                    ui::MUTED_TEXT
+                } else {
+                    ui::WARNING
+                };
+                ui.add(egui::Label::new(RichText::new(&snapshot.message).color(color)).truncate())
+                    .on_hover_text(&snapshot.message);
+            }
+            if self.expert {
+                ui.separator();
+                ui::routing::timing_labels(ui, self.audio.timing(), self.backend.is_demo());
+                ui.separator();
+                ui.label(format!("{} channels", self.channels.len()));
+            }
+            if let Some((message, is_error)) = &self.notice {
+                ui.separator();
+                let color = if *is_error { ui::WARNING } else { ui::ACCENT };
+                ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
+                    .on_hover_text(message);
             }
         });
     }
@@ -432,6 +445,7 @@ impl MixerApp {
                                 index,
                                 count,
                                 input,
+                                self.expert,
                             )
                         });
                         if reveal == Some(channel.id) {
@@ -506,7 +520,9 @@ impl MixerApp {
                 {
                     ui.separator();
                     if let Some(plugins) = self.plugin_editor.show(
-                        ui, rate.unwrap_or(SAMPLE_RATE), self.backend.is_demo(),
+                        ui,
+                        rate.unwrap_or(SAMPLE_RATE),
+                        self.backend.is_demo(),
                         &channel.config.plugins,
                     ) {
                         plugins_changed = channel.config.plugins != plugins;
@@ -515,7 +531,9 @@ impl MixerApp {
                 }
                 #[cfg(not(target_os = "linux"))]
                 if !channel.config.plugins.is_empty() {
-                    ui.label("External plugins are preserved in presets and run in PipeWire mode on Linux.");
+                    ui.label(
+                        "External plugins are preserved in presets and run on Linux with PipeWire.",
+                    );
                 }
             });
         if channel.config.rack != old {
@@ -664,37 +682,25 @@ impl MixerApp {
             self.spectrum_analyzer = None;
         }
     }
-}
 
-impl eframe::App for MixerApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn draw(&mut self, ui: &mut Ui) {
         self.shortcuts(ui.ctx());
         Panel::top("mixer_toolbar")
             .resizable(false)
-            .frame(Frame::new().fill(ui::SURFACE).inner_margin(16))
+            .frame(Frame::new().fill(ui::SURFACE).inner_margin(12))
             .show_inside(ui, |ui| self.header(ui));
         Panel::bottom("mixer_status")
             .resizable(false)
-            .frame(Frame::new().fill(ui::SURFACE).inner_margin(12))
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui::routing::timing_labels(ui, self.audio.timing(), self.backend.is_demo());
-                    ui.separator();
-                    ui.label(format!("{} channels", self.channels.len()));
-                    if let Some((message, is_error)) = &self.notice {
-                        ui.separator();
-                        let color = if *is_error { ui::WARNING } else { ui::ACCENT };
-                        ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
-                            .on_hover_text(message);
-                    }
-                });
-            });
+            .frame(Frame::new().fill(ui::SURFACE).inner_margin(8))
+            .show_inside(ui, |ui| self.status(ui));
         CentralPanel::default()
-            .frame(Frame::new().fill(ui::BACKGROUND).inner_margin(16))
+            .frame(Frame::new().fill(ui::BACKGROUND).inner_margin(12))
             .show_inside(ui, |ui| self.mixer(ui));
-        self.effects(ui.ctx());
+        if self.expert {
+            self.effects(ui.ctx());
+            self.spectrum(ui.ctx());
+        }
         self.routing(ui.ctx());
-        self.spectrum(ui.ctx());
         if let Some(library) = &self.library
             && let Some(action) = self.preset_editor.show(ui.ctx(), library)
         {
@@ -705,6 +711,12 @@ impl eframe::App for MixerApp {
         {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
+    }
+}
+
+impl eframe::App for MixerApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
     }
 }
 
