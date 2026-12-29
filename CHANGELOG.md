@@ -1,18 +1,24 @@
 # Changelog
 
+## 0.7.0
+
+- Start Linux sessions directly with PipeWire and restore the selected preset on launch.
+- Open in Easy with compact channel strips and stereo monitoring. Switch to Expert for effects, plugins, routing, spectrum, and timing diagnostics.
+- Keep the current mix and active processing when switching views.
+
 ## 0.6.0
 
 - Added keyboard shortcuts for channels, preset saving, routing, spectrum, and the first nine effects racks.
 - Linked controls to their labels for screen readers and reduced meter drawing outside the visible area.
 - Moved Linux plugin discovery to a background thread.
 - Added retries for stalled PipeWire links and distinct status messages for paused links.
-- Added a release-mode benchmark for Demo processing and regression tests for shortcuts and link recovery.
+- Added a release-mode benchmark for DSP processing and regression tests for shortcuts and link recovery.
 
 ## 0.5.1
 
 - Added named mixer presets with selection, overwrite, rename, and deletion. The library imports the previous single preset when available.
 - Replaced the separate load button with the Saved presets menu and restored the last selection on startup.
-- Removed the built-in Drum Inputs preset. Saved mixer presets and the synthetic kick signal remain available.
+- Removed the built-in Drum Inputs preset. Saved mixer presets remain available.
 - Documented Linux validation of multi-device USB capture, synchronization, and monitoring latency on physical audio outputs.
 
 ## 0.5.0
@@ -37,7 +43,7 @@
 
 - Added independent effect racks with high-pass and low-pass filters, parametric EQ, noise gate, compressor, and sample-peak lookahead limiter.
 - Added live effect controls, bypass, reordering, and an interactive frequency response graph.
-- Added the three-channel Drum Inputs preset and a synthetic kick source for Demo mode.
+- Added the three-channel Drum Inputs preset.
 - Added effect settings to preset schema 3 with support for reading presets from versions 1 and 2.
 
 ## 0.2.0
@@ -45,12 +51,11 @@
 - Added native PipeWire discovery for audio devices, source nodes, and capture ports on Linux.
 - Added per-channel capture routing and a virtual multichannel source with post-gain, post-mute audio.
 - Added automatic reconnection after server or input loss and saved routing by node and port name.
-- Kept Demo mode as the startup mode and added compatibility with version 1 presets.
+- Added compatibility with version 1 presets.
 
 ## 0.1.0
 
 - Added the native mixer interface with editable, reorderable channel strips.
-- Added the offline demo backend with two sine tones and deterministic white noise.
 - Added per-channel gain, mute, and post-gain peak and RMS metering.
 - Added versioned JSON preset save and restore.
 - Added tests for gain, mute smoothing, metering, generated signals, and preset validation.
