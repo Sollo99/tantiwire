@@ -4,14 +4,11 @@
 - [x] Build modern egui interface with dark theme.
 - [x] Implement dynamic channel strips.
 - [x] Create audio backend abstraction.
-- [x] Implement demo mode with synthetic audio signals.
 - [x] Implement gain, mute, peak and RMS meters.
 - [x] Implement JSON preset persistence.
 - [x] Add initial DSP unit tests.
 
 **Done when:** The application runs without physical audio hardware, with functional controls and real signal processing.
-
-The desktop demo launched on Windows and was also exercised on Linux during v0.2 validation.
 
 ## v0.2 | PipeWire Integration
 
@@ -28,7 +25,7 @@ The desktop demo launched on Windows and was also exercised on Linux during v0.2
 
 Linux recordings confirmed capture from multiple physical USB audio devices.
 
-Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a separate consumer on the three-channel virtual output. The test also covered input removal and return, restarting the server, and cleanup of the mixer source. The desktop application switched from Demo to PipeWire and back in the Linux test environment.
+Validated against PipeWire 1.6.8 on Linux with two synthetic source nodes and a separate consumer on the three-channel virtual output. The test also covered input removal and return, restarting the server, and cleanup of the mixer source.
 
 ## v0.3 | DSP Engine
 
@@ -92,7 +89,13 @@ Validated native LADSPA and LV2 gain fixtures, an LV2 strip receiving synthetic 
 
 Regression tests cover keyboard focus, channel limits, and retries for stalled PipeWire links. A Linux integration test disconnected a synthetic input and confirmed that the strip fell silent. Audio returned automatically when the source reappeared with either the same node ID or a new one.
 
-## v0.7 | ReWork UI/UX
+## v0.7 | Mixer interface
+
+- [x] Start PipeWire automatically on Linux and restore the selected preset.
+- [x] Open in Easy with channel controls and a simplified monitor window.
+- [x] Expose all mixer controls, routing, effects, spectrum, and diagnostics in Expert.
+- [x] Keep the mix active across view changes and restrict advanced shortcuts to Expert.
+- [ ] Verify the new views with physical inputs and a stereo monitor output on Linux.
 
 ## v1.0 | Public Release
 
@@ -120,7 +123,7 @@ Regression tests cover keyboard focus, channel limits, and retries for stalled P
 
 - Complete and validate each milestone before advancing.
 - Prioritize stability and real functionality over feature count.
-- Keep demo mode functional throughout development.
+- Keep hardware-independent DSP tests functional throughout development.
 - Update this roadmap as implementation progresses.
 - Mark tasks complete only after implementation and appropriate testing.
 - Hardware-dependent validation must remain pending until tested on real devices.

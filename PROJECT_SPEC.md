@@ -74,9 +74,7 @@ The application should prioritize efficient rendering and low resource consumpti
 
 Software rendering should be considered where practical.
 
-Development without physical audio hardware must be possible through a platform-independent demo backend.
-
-Linux is the primary production target. Windows compatibility for development and demo mode is desirable but does not require a native Windows audio backend.
+Linux is the production target. Start the PipeWire backend automatically and retry connections when the server is unavailable. The audio backend is selected at build time.
 
 ## 5. Reference Audio Hardware
 
@@ -231,7 +229,6 @@ src/
 ├── app/
 ├── audio/
 ├── backend/
-│   ├── demo/
 │   └── pipewire/
 ├── dsp/
 ├── mixer/
@@ -490,6 +487,8 @@ Avoid unnecessary decorative elements that reduce usability or performance.
 
 ### Main mixer
 
+Start in Easy with channel names, input selection, meters, gain, mute, solo, presets, and stereo monitoring. Expert exposes the full mixer, effects, routing, spectrum, and timing diagnostics. Switching views preserves channel and bus settings and active processing.
+
 Each channel strip should provide:
 
 - Editable channel name.
@@ -597,27 +596,9 @@ Persist:
 
 Presets should remain usable when referenced hardware is temporarily unavailable.
 
-## 17. Demo Backend
+## 17. Audio Tests
 
-A functional demo backend provides a way to test the mixer without physical audio hardware.
-
-Supported test signals should eventually include:
-
-- Sine wave.
-- White noise.
-- Pink noise.
-- Impulse.
-- Frequency sweep.
-- Synthetic kick drum.
-- WAV file playback.
-
-Demo signals must pass through the actual DSP engine.
-
-All displayed measurements must be calculated from real generated samples.
-
-Demo mode must be clearly distinguishable from physical audio capture.
-
-The application should remain functional without a running PipeWire server when using demo mode.
+Hardware-independent tests must exercise the actual DSP engine with deterministic input signals. Derive measurements from processed samples and distinguish test signals from physical inputs.
 
 ## 18. Validation Requirements
 
